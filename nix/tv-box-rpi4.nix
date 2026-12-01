@@ -27,6 +27,47 @@
     sd-image
   ];
 
+  # `nixosSystemFull`'s `inject-overlays-global` (`lib/internal.nix`, only
+  # reached via `nixosSystemFull`, not `nixosSystem`) adds nixos-raspberrypi's
+  # `self.overlays.pkgs` to the *global* package set via `lib.mkBefore`. That
+  # overlay sets `libcamera = final.libcamera_rpi`, where `libcamera_rpi` is
+  # `prev.libcamera.overrideAttrs` into a from-source rebuild of Raspberry
+  # Pi's own libcamera fork (`overlays/pkgs.nix`) -- not plain nixpkgs'
+  # binary-cached `libcamera`. The only thing in this image's actual closure
+  # that pulls it in is `pipewire` (built with `-Dlibcamera=enabled`;
+  # confirmed with `nix-store --query --referrers` against the instantiated
+  # `libcamera-rpi-*.drv` -- `rpicam-apps`, the other consumer upstream
+  # defines, is never referenced by any nixos-raspberrypi module and so never
+  # enters this closure at all). castoff has no camera feature and no
+  # camera-related config anywhere in this project's Nix files, so there is
+  # no reason for the Pi to ever compile that fork on-device.
+  #
+  # This overlay (left at the default merge priority, so it composes after
+  # the `mkBefore`-ordered global one -- confirmed with a minimal
+  # `evalModules` check reproducing this exact priority interaction) restores
+  # `libcamera_rpi` back to plain, cached nixpkgs `libcamera` for this target
+  # only, so `pipewire`'s libcamera support still builds against a real,
+  # functional library -- just not the Pi-patched one neither castoff nor its
+  # build host has any actual need for. It deliberately does NOT write
+  # `libcamera_rpi = prev.libcamera` using this overlay's own `prev`/`final`:
+  # `prev.libcamera` here is itself the thunk `final.libcamera_rpi` installed
+  # by `self.overlays.pkgs` (that overlay closes over the shared `final`, not
+  # its own local `prev`), so that reads back whatever this overlay just
+  # wrote and recurses forever (confirmed -- `nix build --dry-run` failed
+  # with "infinite recursion encountered at overlays/pkgs.nix:99:3", the
+  # `final.libcamera_rpi` line). A second, independent, overlay-free
+  # evaluation of the very same pinned nixpkgs (the same pattern
+  # nixos-raspberrypi's own `modules/nixpkgs-rpi.nix` already uses to build
+  # `pkgs.rpi`) sidesteps that: its `libcamera` was never touched by
+  # `overlays/pkgs.nix`, so there is nothing left for it to loop through.
+  nixpkgs.overlays = [
+    (final: prev: {
+      libcamera_rpi = (import nixos-raspberrypi.inputs.nixpkgs {
+        inherit (prev.stdenv.hostPlatform) system;
+      }).libcamera;
+    })
+  ];
+
   # `raspberrypi-installer.nix` (not imported here -- see above) also carried
   # this real, unrelated-to-"installer media" boot fix: RPi's initrd fails
   # partway through writing itself when `boot.swraid`'s auto-assembly probing
