@@ -26,6 +26,17 @@
 {
   imports = [ ];
 
+  nix.settings.experimental-features = [ "nix-command" "flakes" ];
+  nix.settings.trusted-users = [ "root" "kiosk" ];
+
+  environment.systemPackages = with pkgs; [
+    git
+    tmux
+    curl
+    btop
+    nettools
+  ];
+
   services.cage = {
     enable = true;
     user = "kiosk";
@@ -67,6 +78,10 @@
     enable = true;
     alsa.enable = true;
     pulse.enable = true;
+  };
+
+  services.tailscale = {
+    enable = true;
   };
 
   # FCast control API (46899) and the image upload server (46900, see
