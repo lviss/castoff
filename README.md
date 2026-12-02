@@ -682,9 +682,10 @@ machine:
   X display Cage advertises, which makes wlroots start its lazily-spawned Xwayland -- and
   Xwayland cannot bring up a screen without a GPU, so it aborts and takes the kiosk session down
   with it (`cage: xwayland/xwm.c:592: ... Assertion ... failed`), typically a few seconds after
-  the boot or after the first `Play`. On the real box mpv's auto-detection reaches the same
-  Wayland/EGL context first and its hwdec probes find real hardware, so neither setting is used
-  there.
+  the boot or after the first `Play`. On the x86_64 appliance mpv's auto-detection reaches the
+  same Wayland/EGL context first and its hwdec probes find real hardware, so neither setting is
+  used there. The Raspberry Pi 4 target does pin `CASTOFF_MPV_GPU_CONTEXT=wayland` permanently,
+  but for an unrelated reason -- see [Raspberry Pi 4 image](#raspberry-pi-4-image).
 
 **Give it enough CPU.** `virtualisation.cores` defaults to 1 in nixpkgs' qemu-vm module, and 1
 core is nowhere near enough for this VM's all-software stack (Cage, mpv and Chromium all draw
@@ -724,6 +725,9 @@ autologin -- that don't belong on a deployed, SSH-reachable appliance; see `flak
 `tv-box-rpi4-system`). `sd-image` alone is what makes the result a single image that's both
 flashable installation media *and* a ready-to-use booted system -- the partition table auto-expands
 to fill the SD card on first boot, so there's no separate `nixos-anywhere`/`disko` install step.
+`nix/tv-box-rpi4.nix` also pins mpv to `CASTOFF_MPV_GPU_CONTEXT=wayland` permanently, working
+around a Vulkan swapchain allocation failure on this board's GPU driver -- see that file's comment
+on the setting for the root cause.
 
 Build it (on an `aarch64-linux` machine, or an `x86_64-linux` machine with `aarch64-linux` cross
 build support enabled -- see below; this repo's own sandbox has neither, see further down):

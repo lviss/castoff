@@ -47,6 +47,19 @@
 
   networking.hostName = "castoff-rpi4";
 
+  # mpv's automatic GPU-context probing picks a Vulkan-backed Wayland context
+  # (`waylandvk`/`libplacebo`) on this board, and its swapchain allocation
+  # fails every time with `VK_ERROR_OUT_OF_DEVICE_MEMORY`: `vc4-kms-v3d`'s CMA
+  # memory reservation falls back from a requested 512MiB to a default 32MiB
+  # at boot, far too small for a 1920x1080 Vulkan swapchain -- a black screen
+  # with only a mouse cursor, since cage's own compositor (GLES2, not Vulkan,
+  # same GPU driver) still renders fine. Pinning mpv to the `wayland` context
+  # (the same troubleshooting knob `nix/tv-box.nix`'s VM-only block uses for
+  # an unrelated Xwayland-probing issue) keeps it off the Vulkan path
+  # entirely. Confirmed live on real hardware via `systemctl set-environment`
+  # plus a `cage-tty1.service` restart before being made permanent here.
+  services.cage.environment.CASTOFF_MPV_GPU_CONTEXT = "wayland";
+
   # Unattended Wi-Fi join on first boot. This Pi has no keyboard, mouse or
   # monitor attached (see README's Wi-Fi setup instructions), so there is no
   # way to type credentials in after flashing -- they have to already be in

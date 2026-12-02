@@ -285,17 +285,18 @@
     # (`xwayland/xwm.c:592`), killing cage and the whole kiosk session -- the
     # second blank-screen failure this VM-only block fixes. Pinning mpv to the
     # `wayland` context keeps it off X11 entirely (so Xwayland never starts)
-    # and on the Wayland/EGL path it already uses on real hardware, where
-    # auto-detection reaches it first.
+    # and on the Wayland/EGL path it already uses on the x86_64 appliance,
+    # where auto-detection reaches it first (the Pi 4 target pins the same
+    # knob for an unrelated reason -- see `nix/tv-box-rpi4.nix`).
     services.cage.environment.CASTOFF_MPV_GPU_CONTEXT = "wayland";
 
-    # The same X11 wakeup, one layer down: `hwdec=auto-safe` (the appliance
-    # default) probes VDPAU, whose backend lookup opens an X display -- so on
-    # the VM merely *playing* something started the same doomed Xwayland, even
-    # with the context pinned above. `hwdec=no` is not a loss here: this guest
-    # has no hardware decoder for any hwdec to find. Both knobs are
-    # troubleshooting knobs in `daemon/src/player.rs`; the appliance leaves
-    # both unset (`gpu-context=auto`, `hwdec=auto-safe`).
+    # The same X11 wakeup, one layer down: `hwdec=auto-safe` (the x86_64
+    # appliance default) probes VDPAU, whose backend lookup opens an X
+    # display -- so on the VM merely *playing* something started the same
+    # doomed Xwayland, even with the context pinned above. `hwdec=no` is not a
+    # loss here: this guest has no hardware decoder for any hwdec to find.
+    # Both knobs are troubleshooting knobs in `daemon/src/player.rs`; the
+    # x86_64 appliance leaves both unset (`gpu-context=auto`, `hwdec=auto-safe`).
     services.cage.environment.CASTOFF_MPV_HWDEC = "no";
 
     # A console that survives a broken kiosk session, so a blank screen comes
