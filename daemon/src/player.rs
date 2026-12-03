@@ -1324,8 +1324,8 @@ fn revert_queue_position(
 }
 
 /// Looks up `msg`'s title/length/thumbnail (`metadata::fetch_metadata`) and,
-/// once resolved, records it on the queue entry at `index` and republishes -- the
-/// same push-on-change model every other queue mutation uses (see
+/// once resolved, records it on the queue entry at `index` and republishes
+/// -- the same push-on-change model every other queue mutation uses (see
 /// `QueueStateMessage`'s doc comment). A lookup that fails (bad URL,
 /// `yt-dlp` erroring) just leaves the fields absent rather than touching the
 /// queue entry at all. `index` stays valid even if the item is never
