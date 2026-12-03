@@ -1760,6 +1760,23 @@ mod tests {
     /// still has valid durable credentials but the browser's own profile is
     /// fresh and has no session (`window.ApiClient` unset) -- this is the
     /// one case that must inject the stored credentials and reload.
+    ///
+    /// Uses `sleeping_stub_browser`, not the trivially-exiting `"true"` some
+    /// other tests in this module use: `maybe_restore_session` re-checks
+    /// `webpage.active_url()` between its first and second CDP call (the
+    /// same staleness guard `maybe_start_login` uses), and a `"true"` stub
+    /// exits almost immediately, racing `WebpageController::show`'s reaper
+    /// thread (which clears `active_url` on an unprompted exit) against that
+    /// re-check. When the reaper won that race (measured ~10-15% of runs),
+    /// `maybe_restore_session` correctly bailed out early -- but only after
+    /// already opening the mock DevTools WebSocket below and sending its
+    /// first request, so dropping the connection there without sending the
+    /// script's remaining two replies made the mock server's own blocking
+    /// `socket.read()` for the next request see the client's abrupt
+    /// disconnect as `Protocol(ResetWithoutClosingHandshake)` and panic (and
+    /// `requests.join()` with it) -- not a bug in `maybe_restore_session` or
+    /// in `cdp::CdpSession` itself, just this test's stub standing in for a
+    /// browser tab that in reality stays open for the test's duration.
     #[test]
     fn maybe_restore_session_injects_credentials_when_the_browser_has_no_session() {
         let dir = std::env::temp_dir().join(format!(
@@ -1771,7 +1788,10 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create scratch dir");
 
         let session = Arc::new(logged_in_session("http://jellyfin.lan"));
-        let webpage = Arc::new(WebpageController::with_program("true"));
+        let browser = sleeping_stub_browser(&dir);
+        let webpage = Arc::new(WebpageController::with_program(
+            browser.to_str().expect("stub browser path must be UTF-8"),
+        ));
         webpage.show("http://jellyfin.lan/web/index.html", true).expect("show the page");
 
         let (port, requests) = serve_mock_devtools_capturing(vec![
