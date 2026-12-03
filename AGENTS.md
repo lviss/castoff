@@ -23,23 +23,51 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - The unit-test binary (`--release`) has repeatedly been seen to die with a bare `SIGSEGV`; every
   occurrence investigated so far turned out to be a real, reproducible defect, not sandbox
   flakiness to retry past -- see `daemon/.cargo/config.toml` and `player.rs`'s `headless_mpv` doc
-  comment for the four concurrency hazards found and fixed so far (a fontconfig race; real
-  mpv/ffmpeg cores alive concurrently; a test-only background thread -- `spawn_metadata_lookup` --
-  left unjoined and racing a later test's real mpv core; and background watcher threads that never
-  observed mpv's `Event::Shutdown`, so a test's real mpv core and its threads leaked for the rest
-  of the process instead of being torn down -- fixed by a test-only `Player::Drop` that sends
-  mpv's `quit` command and joins those watcher threads). **None of these four fixes eliminates the
-  crash on its own** -- measured (2026-09-19) at roughly 12-20% of runs on plain `cargo test
-  --release` outside the sandbox, but a much higher ~40-57% inside the actual `nix build`
-  sandboxed `checkPhase`, both before and after all four fixes; the sandbox-specific amplification
-  is itself unexplained and is open follow-up work, not resolved. Do not treat a future SIGSEGV
+  comment for six concurrency hazards found and fixed so far (a fontconfig race; real mpv/ffmpeg
+  cores alive concurrently; a test-only background thread -- `spawn_metadata_lookup` -- left
+  unjoined and racing a later test's real mpv core; background watcher threads that never observed
+  mpv's `Event::Shutdown`; and, found in a later investigation (2026-12-02/03), two more
+  per-`Player` background threads with the same untracked-and-never-joined shape --
+  `IdleScreenController`'s ~1s idle-clock refresh thread and `PlaybackOverlay`'s loading-spinner
+  thread, each previously discarding its `JoinHandle` and exiting only on its own generation
+  changing, never on shutdown -- fixed the same way: `shutdown_refresh_threads`/
+  `shutdown_spinner_threads` stop and join them, called from the test-only `Player::Drop` before it
+  sends mpv's `quit` command and joins the watcher threads). **None of these six fixes eliminates
+  the crash on its own.** The 2026-12-02/03 investigation captured live `gdb` backtraces (something
+  no prior pass had): every occurrence is `SIGSEGV` inside `pthread_mutex_lock`, reached via a
+  *new* test's `headless_mpv()` -> `Player::build` -> `enable_event` -> `mpv_request_event` --
+  i.e. a fresh core's own initialization corrupting on its first real libmpv call, not an
+  in-progress operation on an old one. It reproduces at the same ~50-60% rate running *only*
+  `player::` tests (`main.rs`'s `#[tokio::test]`s are not a factor) and persists through -- in
+  addition to the two fixes above -- two further attempts at forcing full core teardown before the
+  next test's core is created: a direct `mpv_terminate_destroy` FFI call on the main handle (`pub`
+  on `libmpv2::Mpv::ctx` for exactly this), which additionally *deadlocked* under
+  `concurrent_plays_leave_mpv_on_the_last_submitted_load`'s heavy concurrent command churn when
+  called before the existing `quit`+join-watchers step (this thread stuck in mpv's
+  `mp_destroy_client`/`pthread_cond_destroy`, the core thread stuck taking the same lock in
+  `mp_client_broadcast_event`, confirmed live, neither progressing -- do not reintroduce this call
+  in that position); and, called safely *after* that step instead (no deadlock), polling
+  `/proc/self/task` for mpv's own named internal threads (`vo`/`worker`/`lua/*`/`demux`/`opener`/
+  `core`) to disappear before proceeding, up to a 10s deadline -- which still did not prevent the
+  crash, and on at least one capture the crashing core's predecessor's `core`+`lua/*` threads were
+  *not even present* in the same `thread apply all bt full` dump, ruling out "an old core's threads
+  still running" as the proximate cause of *that* occurrence specifically. Both attempts were
+  reverted; neither is in the tree. Measured (2026-09-19) at roughly 12-20% of runs on plain
+  `cargo test --release` outside the sandbox, but a much higher ~40-57% inside the actual
+  `nix build` sandboxed `checkPhase`; the 2026-12-02/03 session's own gdb-overhead runs landed in
+  that same ~40-57% range, consistent with *something about slower/more-perturbed scheduling*
+  widening whatever window this race (or corruption) depends on, which would also explain the
+  original sandbox-vs-plain gap -- a real lead, not yet confirmed. Do not treat a future SIGSEGV
   here as already-explained by this history -- root-cause it, and expect it to reproduce more
   reliably by running several `nix build --rebuild` attempts (or `nix develop -c cargo test
-  --release` in a loop, faster to iterate) than by trusting a single run either way. Note also that
-  this repo's CI (`.github/workflows/ci.yml`) retries its whole `nix flake check` step up to 5
-  times on *any* failure (originally to ride out the `crates.io` 403 above), so an intermittent
-  SIGSEGV at even a moderate per-run rate can pass CI by sheer retry odds while still failing a
-  plain local `nix build`; a CI-green PR is not proof a flaky crash like this is absent.
+  --release` in a loop, faster to iterate) than by trusting a single run either way; a live `gdb`
+  backtrace (`run` under gdb, or attach and send the gdb process itself `SIGINT` once hung/stuck to
+  get a prompt back inside a `-batch` script -- plain `ptrace`-attach to an already-running process
+  is refused in this sandbox) is far more informative than the signal alone. Note also that this
+  repo's CI (`.github/workflows/ci.yml`) retries its whole `nix flake check` step up to 5 times on
+  *any* failure (originally to ride out the `crates.io` 403 above), so an intermittent SIGSEGV at
+  even a moderate per-run rate can pass CI by sheer retry odds while still failing a plain local
+  `nix build`; a CI-green PR is not proof a flaky crash like this is absent.
 - `nix build`/`nix flake check` see only *git-tracked* files (via the flake's `self` source
   filter) — a new source file left untracked compiles fine under a plain `cargo build` in
   `nix develop` but fails the flake build with a "file not found for module" error. `git add` new
