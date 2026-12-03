@@ -1824,6 +1824,16 @@ mod tests {
         assert_eq!(server["ManualAddress"], "http://jellyfin.lan");
         assert_eq!(captured[2], "location.reload()");
 
+        // Take the stub engine down before removing its scratch dir, the
+        // same way a real tab is torn down when its page stops: it sleeps
+        // for 300s, so deleting the dir first leaves the stub's own shell
+        // failing to open a script that is already gone (a stray
+        // `/bin/sh: ...: No such file or directory` line on every run), and
+        // leaves the stub itself as an orphan for up to five minutes -- long
+        // enough to keep this process's inherited stderr open and stall a
+        // piped `cargo test` or a captured build log (see
+        // `sleeping_stub_browser`'s own doc comment for why it sleeps at all).
+        webpage.hide();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
