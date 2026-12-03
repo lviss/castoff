@@ -156,13 +156,18 @@ length-prefixed-opcode-plus-JSON-body framing as every other message. See
   lives (`CASTOFF_STATE_DIR`, then systemd's `STATE_DIRECTORY`, then XDG's state-home convention).
   A restart does not by itself resume playback: mpv always starts fresh and idle, and only a
   client command (a `Play`, or a jump) starts anything playing again.
-- **YouTube title/length lookup.** Queuing a YouTube URL (recognized by host, see
+- **YouTube title/length/thumbnail lookup.** Queuing a YouTube URL (recognized by host, see
   `metadata::is_youtube_url` in `daemon/src/metadata.rs`) kicks off a background `yt-dlp -j`
-  lookup for its title and length; `QueueItemMessage.title`/`durationSecs` start absent and are
-  filled in (via another unprompted `QueueState`) once that lookup resolves, or stay absent if it
-  fails -- queuing itself never waits on it, and a failed lookup never fails the enqueue. This is
+  lookup for its title, length and thumbnail URL (`yt-dlp`'s own `thumbnail` field, an absolute URL
+  already hosted on YouTube's CDN -- the daemon never fetches or proxies it);
+  `QueueItemMessage.title`/`durationSecs`/`thumbnail` start absent and are filled in (via another
+  unprompted `QueueState`) once that lookup resolves, each field independently, or stay absent if
+  it fails -- queuing itself never waits on it, and a failed lookup never fails the enqueue. This is
   a separate concern from playback: mpv's own `ytdl_hook` still resolves and plays the URL
-  independently (see [How YouTube playback works](#how-youtube-playback-works)).
+  independently (see [How YouTube playback works](#how-youtube-playback-works)). A queued uploaded
+  image's `thumbnail` is resolved differently -- synchronously, at queue time, from this daemon's
+  own `GET /images/<id>` route rather than an async lookup -- see
+  [Image uploads (private extension)](#image-uploads-private-extension).
 - **Seeing and being notified of the queue.** `RequestQueue` asks for the current queue on demand;
   `QueueState` is both that reply and, unprompted, pushed to every connected sender whenever the
   queue changes (an add, an auto-advance, or a jump) -- the same push-on-change model
@@ -190,7 +195,17 @@ and only the resulting id/URL crosses FCast, in an ordinary `Play`:
   {"id": "<stable id>", "url": "file://<path>", "container": "image/<type>"}
   ```
   `url`/`container` are already shaped for the sender to drop straight into a `Play` message (see
-  below); `id` is what a later `SetImageWallpaper` tags.
+  below); `id` is what a later `SetImageWallpaper` tags or a `GET /images/<id>` (below) fetches.
+- **Listing and fetching stored images.** `GET /images` on the same port replies `200` with a JSON
+  array of every stored image, for the Android app's wallpapers screen:
+  ```json
+  [{"id": "<stable id>", "contentType": "image/<type>", "wallpaper": true}, ...]
+  ```
+  `GET /images/<id>` replies with that image's raw bytes and its original upload `Content-Type`
+  (`404` for an unknown id) -- the byte source for both that screen and a queue item's thumbnail
+  (see below and [Queueing (private extension)](#queueing-private-extension)). The daemon never
+  resizes, re-encodes or generates a thumbnail of its own: this serves back exactly the bytes that
+  were uploaded, same as a browser fetching any other static image URL.
 - **Storage.** Each uploaded image is written under an `images/` subdirectory next to the queue's
   own persistence file, using the same state-directory resolution as
   `queue::default_state_path`/`Queue::save` (`CASTOFF_STATE_DIR`, then systemd's
@@ -207,6 +222,10 @@ and only the resulting id/URL crosses FCast, in an ordinary `Play`:
   queue is explicitly advanced, rather than auto-advancing on its own after mpv's unconfigured
   5-second default. Multiple shared images become multiple queue entries, played through one at a
   time like any other queue item (see [Queueing (private extension)](#queueing-private-extension)).
+  Such an entry's `url` is a local `file://` path, useless to a remote Android app as a thumbnail
+  image source, so `Player::play` resolves it to an HTTP path into the `GET /images/<id>` route
+  above (`ImageStore::thumbnail_path_for_file_url`) and carries that in `QueueItemMessage.thumbnail`
+  instead (see [Queueing (private extension)](#queueing-private-extension)).
 - **Tagging an image for idle-screen wallpaper rotation.** `SetImageWallpaper` (opcode 20) tags or
   untags a previously-uploaded image (by its `id`) for wallpaper rotation, independent of the play
   queue; the daemon replies `ImageWallpaperUpdate` (opcode 21) confirming the tag. See

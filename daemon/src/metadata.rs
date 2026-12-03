@@ -44,21 +44,26 @@ pub(crate) fn is_youtube_url(url: &str) -> bool {
     YOUTUBE_HOSTS.contains(&host)
 }
 
-/// A queued video's title and/or length, as resolved by `fetch_metadata`.
-/// The two are independent: a live stream's `duration` is `null` in
-/// `yt-dlp`'s JSON while its `title` resolves fine, so either field alone
-/// may be present.
+/// A queued video's title, length and/or thumbnail URL, as resolved by
+/// `fetch_metadata`. The three are independent: a live stream's `duration`
+/// is `null` in `yt-dlp`'s JSON while its `title` resolves fine, so any
+/// field alone may be present.
 pub(crate) struct VideoMetadata {
     pub title: Option<String>,
     pub duration_secs: Option<f64>,
+    /// A hosted thumbnail image URL for the queue to show directly (the
+    /// Android app loads it itself; the daemon never fetches or proxies it)
+    /// -- `yt-dlp -j`'s own `thumbnail` field, already an absolute URL on
+    /// YouTube's CDN.
+    pub thumbnail_url: Option<String>,
 }
 
 /// Run `yt-dlp -j` (JSON metadata dump, no download) on `url` and pull out
-/// its `title`/`duration`. `None` on a failure to even get/parse JSON --
-/// `program` missing, non-zero exit, unparseable output -- since a failed
-/// lookup must leave the queue entry intact with the fields merely absent
-/// (see `player.rs`'s `spawn_metadata_lookup`), never fail the enqueue
-/// itself. Once the JSON parses, `title` and `duration` are extracted
+/// its `title`/`duration`/`thumbnail`. `None` on a failure to even
+/// get/parse JSON -- `program` missing, non-zero exit, unparseable output --
+/// since a failed lookup must leave the queue entry intact with the fields
+/// merely absent (see `player.rs`'s `spawn_metadata_lookup`), never fail the
+/// enqueue itself. Once the JSON parses, the three fields are extracted
 /// independently and `Some` is returned as long as at least one resolved --
 /// e.g. a live stream's `title` resolves with `duration: null` -- so a
 /// resolvable title is never discarded just because duration isn't
@@ -97,18 +102,119 @@ pub(crate) fn fetch_metadata(program: &str, url: &str) -> Option<VideoMetadata> 
         .and_then(|v| v.as_str())
         .map(str::to_string);
     let duration_secs = value.get("duration").and_then(|v| v.as_f64());
-    if title.is_none() && duration_secs.is_none() {
+    let thumbnail_url = value
+        .get("thumbnail")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    if title.is_none() && duration_secs.is_none() && thumbnail_url.is_none() {
         return None;
     }
     Some(VideoMetadata {
         title,
         duration_secs,
+        thumbnail_url,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Write a throwaway executable shell script standing in for `yt-dlp`:
+    /// it ignores its arguments and just prints `stdout_json`, exiting with
+    /// `exit_code` -- the same minimal fake `fetch_metadata` needs, without
+    /// pulling in `player.rs`'s full headless-mpv test fixtures just to
+    /// exercise this one function directly.
+    ///
+    /// Writes to a temporary name and `rename`s it into place rather than
+    /// writing the final executable path directly: a write-then-immediately
+    /// `exec` of the *same* path intermittently fails with `ETXTBSY` ("Text
+    /// file busy") on this sandbox's filesystem, observed under concurrent
+    /// test execution (several of these stub scripts being written and
+    /// exec'd across threads at once) -- a transient write/exec race the
+    /// `rename` sidesteps, since the kernel atomically swaps in an
+    /// already-fully-written inode rather than racing writeback against the
+    /// exec of a path that was just open for writing. The same technique
+    /// `nix`'s own store uses for exactly this reason.
+    fn stub_ytdlp(dir: &std::path::Path, stdout_json: &str, exit_code: i32) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = dir.join("yt-dlp");
+        let tmp = dir.join("yt-dlp.tmp");
+        std::fs::write(
+            &tmp,
+            format!("#!/bin/sh\ncat <<'EOF'\n{stdout_json}\nEOF\nexit {exit_code}\n"),
+        )
+        .expect("write stub yt-dlp");
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+            .expect("make stub yt-dlp executable");
+        std::fs::rename(&tmp, &script).expect("rename stub yt-dlp into place");
+        script
+    }
+
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "castoff-metadata-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        dir
+    }
+
+    #[test]
+    fn fetch_metadata_extracts_title_duration_and_thumbnail() {
+        let dir = scratch_dir("full");
+        let ytdlp = stub_ytdlp(
+            &dir,
+            r#"{"title": "A Charming Video", "duration": 212.5, "thumbnail": "https://i.ytimg.example/thumb.jpg"}"#,
+            0,
+        );
+
+        let metadata = fetch_metadata(&ytdlp.to_string_lossy(), "https://youtu.be/jNQXAC9IVRw")
+            .expect("metadata must resolve");
+        assert_eq!(metadata.title.as_deref(), Some("A Charming Video"));
+        assert_eq!(metadata.duration_secs, Some(212.5));
+        assert_eq!(
+            metadata.thumbnail_url.as_deref(),
+            Some("https://i.ytimg.example/thumb.jpg")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thumbnail can resolve even when title/duration don't -- the three
+    /// fields are independent, same as title/duration already were.
+    #[test]
+    fn fetch_metadata_keeps_a_thumbnail_with_no_title_or_duration() {
+        let dir = scratch_dir("thumbnail-only");
+        let ytdlp = stub_ytdlp(
+            &dir,
+            r#"{"thumbnail": "https://i.ytimg.example/thumb.jpg"}"#,
+            0,
+        );
+
+        let metadata = fetch_metadata(&ytdlp.to_string_lossy(), "https://youtu.be/jNQXAC9IVRw")
+            .expect("metadata must resolve from a thumbnail alone");
+        assert_eq!(metadata.title, None);
+        assert_eq!(metadata.duration_secs, None);
+        assert_eq!(
+            metadata.thumbnail_url.as_deref(),
+            Some("https://i.ytimg.example/thumb.jpg")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fetch_metadata_is_none_when_nothing_resolves() {
+        let dir = scratch_dir("nothing");
+        let ytdlp = stub_ytdlp(&dir, "{}", 0);
+
+        assert!(fetch_metadata(&ytdlp.to_string_lossy(), "https://youtu.be/jNQXAC9IVRw").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn recognizes_youtube_urls_regardless_of_host_variant() {
