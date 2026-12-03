@@ -319,6 +319,19 @@ pub struct QueueItemMessage {
     /// contract as `title`.
     #[serde(default)]
     pub duration_secs: Option<f64>,
+    /// A thumbnail for this item, if one is available, as a URL the
+    /// Android app loads directly -- the daemon never fetches, proxies or
+    /// generates one itself. Two sources populate this: a YouTube URL's own
+    /// `yt-dlp`-resolved thumbnail (an absolute URL on YouTube's CDN, same
+    /// async/optional contract as `title`), or -- for a queue entry that
+    /// plays a previously-uploaded image directly (see README's "Image
+    /// uploads (private extension)") -- an HTTP path into this daemon's own
+    /// `GET /images/<id>` route, resolved synchronously when the item is
+    /// queued since no lookup is needed. Absent for anything else (a
+    /// Jellyfin tab, or a plain media URL with no resolvable thumbnail); the
+    /// Android app falls back to a generic icon.
+    #[serde(default)]
+    pub thumbnail: Option<String>,
 }
 
 /// castoff private extension: the full play queue and the sender's position

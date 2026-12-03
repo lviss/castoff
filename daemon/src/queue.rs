@@ -32,6 +32,13 @@ struct QueueEntry {
     title: Option<String>,
     #[serde(default)]
     duration_secs: Option<f64>,
+    /// A thumbnail URL for this entry, if one is available -- see
+    /// `QueueItemMessage::thumbnail`'s doc comment for the two sources.
+    /// Set at `push` time for an uploaded-image entry (resolved
+    /// synchronously, no lookup needed) or later via `set_metadata` for a
+    /// YouTube entry (resolved asynchronously, same as `title`).
+    #[serde(default)]
+    thumbnail: Option<String>,
     /// Stable identity for this entry, distinct from its (reusable) vector
     /// index -- see `Queue::push` and `set_metadata`.
     #[serde(default)]
@@ -56,23 +63,29 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// Append `item` to the queue and return its index and id. Its
-    /// title/length start absent -- `player.rs`'s `spawn_metadata_lookup`
-    /// fills them in later via `set_metadata`, if at all.
-    pub fn push(&mut self, item: PlayMessage) -> (usize, u64) {
+    /// Append `item` to the queue and return its index and id. `thumbnail`
+    /// is resolved synchronously by the caller -- e.g. `player.rs`'s `play`
+    /// resolving an uploaded image's `file://` URL via
+    /// `ImageStore::thumbnail_path_for_file_url` -- since that needs no
+    /// lookup; `None` for anything else. Title/length (and, for a YouTube
+    /// entry, its thumbnail too) start absent -- `player.rs`'s
+    /// `spawn_metadata_lookup` fills those in later via `set_metadata`, if at
+    /// all.
+    pub fn push(&mut self, item: PlayMessage, thumbnail: Option<String>) -> (usize, u64) {
         let id = self.next_id;
         self.next_id += 1;
         self.items.push(QueueEntry {
             message: item,
             title: None,
             duration_secs: None,
+            thumbnail,
             id,
         });
         (self.items.len() - 1, id)
     }
 
-    /// Record the title/length resolved for the item at `index`, as long as
-    /// it's still the same entry the lookup was launched for (see
+    /// Record the title/length/thumbnail resolved for the item at `index`,
+    /// as long as it's still the same entry the lookup was launched for (see
     /// `player.rs`'s `spawn_metadata_lookup`). A no-op if `index` is out of
     /// range -- e.g. `clear` emptied the queue, or it was otherwise rebuilt
     /// shorter, while the lookup was still in flight -- or if `index` now
@@ -85,11 +98,13 @@ impl Queue {
         id: u64,
         title: Option<String>,
         duration_secs: Option<f64>,
+        thumbnail: Option<String>,
     ) {
         if let Some(entry) = self.items.get_mut(index) {
             if entry.id == id {
                 entry.title = title;
                 entry.duration_secs = duration_secs;
+                entry.thumbnail = thumbnail;
             }
         }
     }
@@ -161,6 +176,7 @@ impl Queue {
                     container: entry.message.container.clone(),
                     title: entry.title.clone(),
                     duration_secs: entry.duration_secs,
+                    thumbnail: entry.thumbnail.clone(),
                 })
                 .collect(),
             current_index: self.position,
@@ -277,9 +293,9 @@ mod tests {
     #[test]
     fn jump_forward_and_backward_move_within_bounds_only() {
         let mut queue = Queue::default();
-        queue.push(item("a"));
-        queue.push(item("b"));
-        queue.push(item("c"));
+        queue.push(item("a"), None);
+        queue.push(item("b"), None);
+        queue.push(item("c"), None);
         queue.set_position(Some(0));
 
         assert_eq!(
@@ -321,9 +337,9 @@ mod tests {
     #[test]
     fn jump_to_moves_directly_to_a_valid_index() {
         let mut queue = Queue::default();
-        queue.push(item("a"));
-        queue.push(item("b"));
-        queue.push(item("c"));
+        queue.push(item("a"), None);
+        queue.push(item("b"), None);
+        queue.push(item("c"), None);
         queue.set_position(Some(0));
 
         assert_eq!(
@@ -336,7 +352,7 @@ mod tests {
     #[test]
     fn jump_to_an_out_of_range_index_is_a_no_op() {
         let mut queue = Queue::default();
-        queue.push(item("a"));
+        queue.push(item("a"), None);
         queue.set_position(Some(0));
 
         assert!(queue.jump_to(5).is_none());
@@ -350,8 +366,8 @@ mod tests {
     #[test]
     fn clear_empties_items_and_resets_position() {
         let mut queue = Queue::default();
-        queue.push(item("a"));
-        queue.push(item("b"));
+        queue.push(item("a"), None);
+        queue.push(item("b"), None);
         queue.set_position(Some(1));
 
         queue.clear();
@@ -372,17 +388,23 @@ mod tests {
     fn set_metadata_after_clear_and_repush_does_not_overwrite_the_new_entry_at_the_reused_index()
     {
         let mut queue = Queue::default();
-        let (old_index, old_id) = queue.push(item("a"));
+        let (old_index, old_id) = queue.push(item("a"), None);
 
         queue.clear();
-        let (new_index, _new_id) = queue.push(item("b"));
+        let (new_index, _new_id) = queue.push(item("b"), None);
         assert_eq!(
             new_index, old_index,
             "the cleared index must be reused by the next push for this regression to apply"
         );
 
         // The stale lookup for "a" resolves after "b" has taken its slot.
-        queue.set_metadata(old_index, old_id, Some("wrong title".to_string()), Some(1.0));
+        queue.set_metadata(
+            old_index,
+            old_id,
+            Some("wrong title".to_string()),
+            Some(1.0),
+            Some("https://wrong.invalid/thumb.jpg".to_string()),
+        );
 
         let state = queue.to_state_message();
         assert_eq!(state.items.len(), 1);
@@ -392,6 +414,42 @@ mod tests {
             "a stale lookup for the cleared entry must not overwrite the new entry's metadata"
         );
         assert_eq!(state.items[0].duration_secs, None);
+        assert_eq!(
+            state.items[0].thumbnail, None,
+            "a stale lookup for the cleared entry must not overwrite the new entry's thumbnail"
+        );
+    }
+
+    /// `push`'s `thumbnail` argument (resolved synchronously by the caller
+    /// for an uploaded image's `file://` URL, see `Queue::push`'s doc
+    /// comment) must round-trip into `QueueItemMessage.thumbnail` as-is, and
+    /// a later `set_metadata` call (the YouTube async-lookup path) must be
+    /// able to populate a thumbnail that started absent.
+    #[test]
+    fn to_state_message_carries_a_pushed_thumbnail_and_set_metadata_can_add_one_later() {
+        let mut queue = Queue::default();
+        queue.push(item("file:///images/abc.png"), Some("/images/abc".to_string()));
+        let (index, id) = queue.push(item("https://youtu.be/jNQXAC9IVRw"), None);
+
+        let state = queue.to_state_message();
+        assert_eq!(state.items[0].thumbnail.as_deref(), Some("/images/abc"));
+        assert_eq!(
+            state.items[1].thumbnail, None,
+            "a YouTube entry's thumbnail starts absent until the async lookup resolves"
+        );
+
+        queue.set_metadata(
+            index,
+            id,
+            Some("A Charming Video".to_string()),
+            Some(212.5),
+            Some("https://i.ytimg.example/thumb.jpg".to_string()),
+        );
+        let state = queue.to_state_message();
+        assert_eq!(
+            state.items[1].thumbnail.as_deref(),
+            Some("https://i.ytimg.example/thumb.jpg")
+        );
     }
 
     #[test]
@@ -400,7 +458,7 @@ mod tests {
         assert!(queue.jump_forward().is_none());
         assert!(queue.jump_backward().is_none());
 
-        queue.push(item("a"));
+        queue.push(item("a"), None);
         // Pushed but never started (position still `None`): a jump has
         // nothing to move relative to.
         assert!(queue.jump_forward().is_none());
@@ -414,8 +472,8 @@ mod tests {
         let path = dir.join("queue.json");
 
         let mut queue = Queue::default();
-        queue.push(item("a"));
-        queue.push(item("b"));
+        queue.push(item("a"), None);
+        queue.push(item("b"), None);
         queue.set_position(Some(1));
         queue.save(Some(&path));
 

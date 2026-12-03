@@ -1,15 +1,16 @@
-//! The image upload HTTP endpoint: a small local server, separate from the
-//! FCast TCP control port, that accepts one image per request and hands it
-//! to `images::ImageStore`.
+//! The image upload/listing/serving HTTP endpoints: a small local server,
+//! separate from the FCast TCP control port, that accepts one image per
+//! upload request and hands it to `images::ImageStore`, and lets a client
+//! list and fetch back what it (or a previous session) has stored.
 //!
 //! FCast's own wire format caps a frame at 32 KiB (`fcast.rs`'s doc
 //! comment), nowhere near enough for a phone photo, and this daemon only
 //! ever implements FCast as a private single-user protocol anyway (see
 //! `queue.rs`'s doc comment) -- so rather than inventing a chunked-frame
-//! extension to FCast, images travel over an ordinary local HTTP `POST`
-//! instead, on their own port (see README's "Image uploads (private
-//! extension)"). The Android app (a later, separate task) makes one request
-//! per shared image.
+//! extension to FCast, images travel over ordinary local HTTP instead, on
+//! their own port (see README's "Image uploads (private extension)"). The
+//! Android app makes one `POST` per shared image, and uses the `GET` routes
+//! here for its wallpapers screen and for a queue item's thumbnail.
 
 use std::io::Read;
 use std::sync::Arc;
@@ -24,8 +25,13 @@ use crate::images::ImageStore;
 /// same override pattern `fcast::DEFAULT_PORT`/`CASTOFF_PORT` already use.
 pub const DEFAULT_UPLOAD_PORT: u16 = 46900;
 
-/// The only route this server serves.
-const UPLOAD_PATH: &str = "/images";
+/// The listing/upload route: `POST` to upload, `GET` to list every stored
+/// image.
+const IMAGES_PATH: &str = "/images";
+
+/// Prefix of the per-image route: `GET {IMAGES_PATH_PREFIX}<id>` serves one
+/// stored image's bytes.
+const IMAGES_PATH_PREFIX: &str = "/images/";
 
 /// Upper bound on one upload's body, generous enough for a full-resolution
 /// phone photo while bounding how much memory one request can hold in
@@ -42,7 +48,7 @@ const MAX_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
 pub fn spawn(images: Arc<ImageStore>, port: u16) -> anyhow::Result<std::thread::JoinHandle<()>> {
     let server = Server::http(("0.0.0.0", port))
         .map_err(|e| anyhow::anyhow!("failed to bind image upload server on port {port}: {e}"))?;
-    info!(port, path = UPLOAD_PATH, "image upload server listening");
+    info!(port, path = IMAGES_PATH, "image upload server listening");
     Ok(std::thread::spawn(move || {
         for request in server.incoming_requests() {
             handle_request(&images, request);
@@ -50,16 +56,81 @@ pub fn spawn(images: Arc<ImageStore>, port: u16) -> anyhow::Result<std::thread::
     }))
 }
 
-/// Handle one HTTP request: only `POST /images` with an `image/*`
-/// `Content-Type` is accepted. Every response is best-effort (`request`'s own
-/// error, if any, is logged rather than propagated -- there is no client left
-/// to hand a further error to once `respond` itself has failed).
-fn handle_request(images: &ImageStore, mut request: tiny_http::Request) {
-    if request.method() != &Method::Post || request.url() != UPLOAD_PATH {
+/// Route one HTTP request to the matching handler; anything else (wrong
+/// method, unknown path) is `404`. Every response is best-effort
+/// (`request`'s own error, if any, is logged rather than propagated -- there
+/// is no client left to hand a further error to once `respond` itself has
+/// failed).
+fn handle_request(images: &ImageStore, request: tiny_http::Request) {
+    let url = request.url().to_string();
+    match (request.method(), url.as_str()) {
+        (&Method::Post, IMAGES_PATH) => handle_upload(images, request),
+        (&Method::Get, IMAGES_PATH) => handle_list(images, request),
+        (&Method::Get, path) if path.starts_with(IMAGES_PATH_PREFIX) => {
+            let id = &path[IMAGES_PATH_PREFIX.len()..];
+            handle_get_image(images, request, id)
+        }
+        _ => respond(request, Response::empty(404)),
+    }
+}
+
+/// `GET /images`: every stored image's id, content type and wallpaper tag
+/// (see README's "Image uploads (private extension)") -- the Android app's
+/// source for its wallpapers screen.
+fn handle_list(images: &ImageStore, request: tiny_http::Request) {
+    let items: Vec<ImageListItem> = images
+        .list()
+        .into_iter()
+        .map(|image| ImageListItem {
+            id: image.id,
+            content_type: image.content_type,
+            wallpaper: image.wallpaper,
+        })
+        .collect();
+    let json = serde_json::to_string(&items).unwrap_or_default();
+    let mut response = Response::from_string(json);
+    if let Ok(header) = Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]) {
+        response.add_header(header);
+    }
+    respond(request, response);
+}
+
+/// `GET /images/<id>`: `id`'s stored bytes, with its original upload
+/// `Content-Type` -- the byte source for both the wallpapers screen and a
+/// queue item's thumbnail (an uploaded image queued as a playable item, see
+/// `queue.rs`'s `QueueEntry.thumbnail`). `404` for an unknown id.
+fn handle_get_image(images: &ImageStore, request: tiny_http::Request, id: &str) {
+    let Some(image) = images.get(id) else {
         respond(request, Response::empty(404));
         return;
+    };
+    let Some(path) = images.path_for(id) else {
+        respond(request, Response::empty(404));
+        return;
+    };
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let mut response = Response::from_data(bytes);
+            if let Ok(header) =
+                Header::from_bytes(&b"Content-Type"[..], image.content_type.as_bytes())
+            {
+                response.add_header(header);
+            }
+            respond(request, response);
+        }
+        Err(e) => {
+            warn!(error = %e, id, ?path, "failed to read a stored image's bytes");
+            respond(
+                request,
+                Response::from_string("failed to read stored image").with_status_code(500),
+            );
+        }
     }
+}
 
+/// `POST /images`: accept one uploaded image. Only an `image/*`
+/// `Content-Type` is accepted.
+fn handle_upload(images: &ImageStore, mut request: tiny_http::Request) {
     if request
         .body_length()
         .is_some_and(|len| len > MAX_UPLOAD_BYTES)
@@ -144,6 +215,18 @@ struct UploadResponse {
     container: String,
 }
 
+/// One entry in `GET /images`'s JSON array response: just enough for the
+/// Android app's wallpapers screen to list and identify each stored image
+/// (the sender already knows `GET /images/<id>` fetches its bytes).
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[serde(rename_all = "camelCase")]
+struct ImageListItem {
+    id: String,
+    content_type: String,
+    wallpaper: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
@@ -197,6 +280,35 @@ mod tests {
             .unwrap_or_default()
             .to_string();
         (status, body)
+    }
+
+    /// A minimal raw HTTP/1.1 GET, returning the raw response body bytes
+    /// (not decoded as UTF-8, since `GET /images/<id>` serves arbitrary
+    /// binary image data) along with the status code and `Content-Type`
+    /// header value, if any.
+    fn get(port: u16, path: &str) -> (u16, Option<String>, Vec<u8>) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).expect("write request");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("read response");
+        let header_end = response
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("response must have a header/body separator");
+        let header_text = String::from_utf8_lossy(&response[..header_end]).to_string();
+        let status: u16 = header_text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse().ok())
+            .expect("status line");
+        let content_type = header_text
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Type: ").map(str::to_string));
+        let body = response[header_end + 4..].to_vec();
+        (status, content_type, body)
     }
 
     #[test]
@@ -253,6 +365,104 @@ mod tests {
         let port = spawn_test_server(images);
 
         let (status, _) = post(port, "/not-images", "image/png", b"x");
+        assert_eq!(status, 404);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listing_images_reports_every_stored_images_id_content_type_and_wallpaper_tag() {
+        let dir = std::env::temp_dir().join(format!(
+            "castoff-upload-test-list-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let images = Arc::new(ImageStore::with_dir(dir.clone()));
+        let port = spawn_test_server(Arc::clone(&images));
+
+        let (_, upload_body) = post(port, "/images", "image/png", b"first image bytes");
+        let first_id = serde_json::from_str::<serde_json::Value>(&upload_body)
+            .expect("valid JSON upload response")["id"]
+            .as_str()
+            .expect("response has an id")
+            .to_string();
+        post(port, "/images", "image/jpeg", b"second image bytes");
+        assert!(images.set_wallpaper(&first_id, true), "id must be found");
+
+        let (status, _, body) = get(port, "/images");
+        assert_eq!(status, 200);
+        let listed: Vec<ImageListItem> =
+            serde_json::from_slice(&body).expect("valid JSON list response");
+        assert_eq!(listed.len(), 2);
+        let first = listed
+            .iter()
+            .find(|i| i.id == first_id)
+            .expect("first uploaded image must be listed");
+        assert_eq!(first.content_type, "image/png");
+        assert!(first.wallpaper, "wallpaper tag must be reflected in the listing");
+        let second = listed
+            .iter()
+            .find(|i| i.id != first_id)
+            .expect("second uploaded image must be listed");
+        assert_eq!(second.content_type, "image/jpeg");
+        assert!(!second.wallpaper);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listing_images_with_nothing_stored_is_an_empty_array() {
+        let dir = std::env::temp_dir().join(format!(
+            "castoff-upload-test-list-empty-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let images = Arc::new(ImageStore::with_dir(dir.clone()));
+        let port = spawn_test_server(images);
+
+        let (status, _, body) = get(port, "/images");
+        assert_eq!(status, 200);
+        assert_eq!(body, b"[]");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn getting_a_stored_image_by_id_returns_its_bytes_and_content_type() {
+        let dir = std::env::temp_dir().join(format!(
+            "castoff-upload-test-get-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let images = Arc::new(ImageStore::with_dir(dir.clone()));
+        let port = spawn_test_server(Arc::clone(&images));
+
+        let (_, upload_body) = post(port, "/images", "image/png", b"exact stored bytes");
+        let id = serde_json::from_str::<serde_json::Value>(&upload_body)
+            .expect("valid JSON upload response")["id"]
+            .as_str()
+            .expect("response has an id")
+            .to_string();
+
+        let (status, content_type, body) = get(port, &format!("/images/{id}"));
+        assert_eq!(status, 200);
+        assert_eq!(content_type.as_deref(), Some("image/png"));
+        assert_eq!(body, b"exact stored bytes");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn getting_an_unknown_image_id_is_not_found() {
+        let dir = std::env::temp_dir().join(format!(
+            "castoff-upload-test-get-404-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let images = Arc::new(ImageStore::with_dir(dir.clone()));
+        let port = spawn_test_server(images);
+
+        let (status, _, _) = get(port, "/images/does-not-exist");
         assert_eq!(status, 404);
 
         let _ = std::fs::remove_dir_all(&dir);
