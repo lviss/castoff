@@ -1015,17 +1015,20 @@ impl Player {
     /// `self.operation` already held, by `delete_image`/`delete_all_images`
     /// below.
     ///
-    /// No `QueueRollback` is threaded through `execute_play` here, unlike
-    /// `play`/`play_jumped_item`/`auto_advance_queue`: there is no sensible
-    /// position to roll back to if this load also fails, since the old
-    /// current item is gone for good (its image was just deleted), not
-    /// merely superseded -- a failure here falls back to `stop_locked`
-    /// instead, same as finding no next item at all.
+    /// No old position is threaded through as a `QueueRollback` to restore
+    /// here, unlike `play`/`play_jumped_item`/`auto_advance_queue`: there is
+    /// no sensible position to roll back *to* if this load also fails,
+    /// since the old current item is gone for good (its image was just
+    /// deleted), not merely superseded. But a failed load still must not be
+    /// left as the queue's reported current item -- the same invariant
+    /// those callers restore via `revert_queue_position`, just with `None`
+    /// (no current item) standing in for "no previous position exists"
+    /// instead of an old index.
     fn remove_queue_entries_for_url_locked(&self, url: &str) -> Result<()> {
-        let (removal, next_item) = {
+        let (removal, next_item, landing_index) = {
             let mut queue = self.queue.lock().unwrap();
             let removal = queue.remove_matching(|msg| msg.url.as_deref() == Some(url));
-            (removal, queue.current_item().cloned())
+            (removal, queue.current_item().cloned(), queue.position())
         };
         if removal.removed_count == 0 {
             return Ok(());
@@ -1046,7 +1049,19 @@ impl Player {
                         error = %e,
                         "failed to auto-advance past a deleted image's queue entry; stopping"
                     );
-                    self.stop_locked()
+                    let result = self.stop_locked();
+                    if let Some(index) = landing_index {
+                        revert_queue_position(
+                            &self.queue,
+                            self.state_path.as_deref(),
+                            &self.queue_tx,
+                            Some(QueueRollback {
+                                index,
+                                previous: None,
+                            }),
+                        );
+                    }
+                    result
                 }
             },
             None => self.stop_locked(),
