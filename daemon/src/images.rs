@@ -234,6 +234,40 @@ impl ImageStore {
         self.path_for(id).map(|path| format!("file://{}", path.display()))
     }
 
+    /// `id`'s full stored record, or `None` if `id` is unknown -- used by
+    /// `upload.rs`'s `GET /images/<id>` route to look up the file to serve
+    /// plus the `Content-Type` to serve it with.
+    pub fn get(&self, id: &str) -> Option<StoredImage> {
+        let state = self.state.lock().unwrap();
+        state.manifest.images.iter().find(|i| i.id == id).cloned()
+    }
+
+    /// Every stored image, for `upload.rs`'s `GET /images` listing route (the
+    /// Android app's wallpapers screen).
+    pub fn list(&self) -> Vec<StoredImage> {
+        let state = self.state.lock().unwrap();
+        state.manifest.images.clone()
+    }
+
+    /// If `url` is a `file://` path to one of this store's own images,
+    /// the HTTP path a client can `GET` its bytes from (`upload.rs`'s
+    /// `GET /images/<id>` route) -- e.g. for a queue entry that plays an
+    /// uploaded image directly (see README's "Image uploads (private
+    /// extension)"), so the Android app has an HTTP-reachable thumbnail
+    /// instead of the queue's own useless local `file://` path. `None` for
+    /// any URL that isn't one of this store's files (a remote stream, a
+    /// Jellyfin page, or a `file://` path outside this store's directory).
+    pub fn thumbnail_path_for_file_url(&self, url: &str) -> Option<String> {
+        let path = url.strip_prefix("file://")?;
+        let state = self.state.lock().unwrap();
+        state
+            .manifest
+            .images
+            .iter()
+            .find(|i| self.dir.join(&i.file_name) == Path::new(path))
+            .map(|i| format!("/images/{}", i.id))
+    }
+
     /// Pick the next wallpaper image to show (see `idle_screen.rs`'s rotation
     /// timer): a random image currently tagged for wallpaper, avoiding an
     /// immediate repeat of the last pick when more than one is tagged.
@@ -419,6 +453,66 @@ mod tests {
             reloaded_again.pick_next_wallpaper().is_none(),
             "untagging must also persist"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_returns_every_stored_image() {
+        let dir = scratch_dir("list");
+        let store = ImageStore::with_dir(dir.clone());
+        let a = store.store(b"a", "image/png").expect("store a");
+        let b = store.store(b"b", "image/jpeg").expect("store b");
+
+        let listed = store.list();
+        let ids: Vec<&str> = listed.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(listed.len(), 2);
+        assert!(ids.contains(&a.id.as_str()));
+        assert!(ids.contains(&b.id.as_str()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn get_resolves_a_known_id_and_none_for_unknown() {
+        let dir = scratch_dir("get");
+        let store = ImageStore::with_dir(dir.clone());
+        let stored = store.store(b"bytes", "image/png").expect("store");
+
+        let fetched = store.get(&stored.id).expect("known id must resolve");
+        assert_eq!(fetched.content_type, "image/png");
+        assert!(store.get("does-not-exist").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thumbnail_path_for_file_url_resolves_a_stored_images_own_file_url() {
+        let dir = scratch_dir("thumbnail-path");
+        let store = ImageStore::with_dir(dir.clone());
+        let stored = store.store(b"bytes", "image/png").expect("store");
+        let file_url = store.file_url_for(&stored.id).expect("file url");
+
+        assert_eq!(
+            store.thumbnail_path_for_file_url(&file_url),
+            Some(format!("/images/{}", stored.id))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thumbnail_path_for_file_url_is_none_for_other_urls() {
+        let dir = scratch_dir("thumbnail-path-none");
+        let store = ImageStore::with_dir(dir.clone());
+        store.store(b"bytes", "image/png").expect("store");
+
+        assert!(store
+            .thumbnail_path_for_file_url("https://example.invalid/video.mp4")
+            .is_none());
+        assert!(store
+            .thumbnail_path_for_file_url("file:///not/in/the/store.png")
+            .is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

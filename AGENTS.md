@@ -363,8 +363,10 @@ This file is the project's committed home for project-intrinsic agent knowledge:
     server error: Couldn't add screen`) and makes wlroots assert on the dead surface
     (`xwayland/xwm.c:592`), killing the session. The VM keeps mpv off X11 with two
     `daemon/src/player.rs` knobs -- `CASTOFF_MPV_GPU_CONTEXT=wayland` and `CASTOFF_MPV_HWDEC=no`
-    (unset on the appliance, where auto-detection already reaches Wayland and the hwdec probes find
-    real hardware). Do not "fix" this by unsetting `DISPLAY` globally or by disabling Xwayland for
+    (unset on the x86_64 appliance, where auto-detection already reaches Wayland and the hwdec
+    probes find real hardware; the Pi 4 target pins `CASTOFF_MPV_GPU_CONTEXT=wayland` too, but for
+    an unrelated Vulkan-swapchain issue -- see `nix/tv-box-rpi4.nix`). Do not "fix" this by
+    unsetting `DISPLAY` globally or by disabling Xwayland for
     the appliance: `-vga virtio` alone does not fix it (Xwayland refuses glamor on llvmpipe even
     with a render node present), and `vo=wlshm` is not an alternative -- this mpv/wlroots pair kills
     the Wayland connection on it (`wl_viewport.set_destination sent with invalid values`).

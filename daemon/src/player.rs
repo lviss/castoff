@@ -972,12 +972,22 @@ impl Player {
         validate_play_message(msg)?;
 
         let should_play_now = self.is_idle();
+        // Resolved synchronously (no lookup needed) when `msg.url` is a
+        // `file://` path into this daemon's own `ImageStore` -- an uploaded
+        // image queued as a playable item, not just tagged wallpaper (see
+        // `ImageStore::thumbnail_path_for_file_url`'s doc comment). `None`
+        // for anything else, including a YouTube URL, whose thumbnail (if
+        // any) only resolves later via `spawn_metadata_lookup`.
+        let thumbnail = msg
+            .url
+            .as_deref()
+            .and_then(|url| self.images.thumbnail_path_for_file_url(url));
         let mut rollback = None;
         let index;
         let id;
         {
             let mut queue = self.queue.lock().unwrap();
-            (index, id) = queue.push(msg.clone());
+            (index, id) = queue.push(msg.clone(), thumbnail);
             if should_play_now {
                 rollback = Some(QueueRollback {
                     index,
@@ -1706,9 +1716,9 @@ fn revert_queue_position(
     let _ = queue_tx.send_replace(queue_state_message(queue, webpage, jellyfin, placeholder_active));
 }
 
-/// Looks up `msg`'s title/length (`metadata::fetch_metadata`) and, once
-/// resolved, records it on the queue entry at `index` and republishes -- the
-/// same push-on-change model every other queue mutation uses (see
+/// Looks up `msg`'s title/length/thumbnail (`metadata::fetch_metadata`) and,
+/// once resolved, records it on the queue entry at `index` and republishes
+/// -- the same push-on-change model every other queue mutation uses (see
 /// `QueueStateMessage`'s doc comment). A lookup that fails (bad URL,
 /// `yt-dlp` erroring) just leaves the fields absent rather than touching the
 /// queue entry at all. `index` stays valid even if the item is never
@@ -1743,7 +1753,13 @@ fn run_metadata_lookup(
     };
     {
         let mut locked = queue.lock().unwrap();
-        locked.set_metadata(index, id, metadata.title, metadata.duration_secs);
+        locked.set_metadata(
+            index,
+            id,
+            metadata.title,
+            metadata.duration_secs,
+            metadata.thumbnail_url,
+        );
         locked.save(state_path);
     }
     let _ = queue_tx.send_replace(queue_state_message(queue, webpage, jellyfin, placeholder_active));
@@ -5654,19 +5670,19 @@ mod tests {
         assert_eq!(state.current_index, None);
     }
 
-    /// A queued YouTube URL must eventually report a non-empty title and
-    /// length in `QueueStateMessage`, resolved via `spawn_metadata_lookup`
-    /// running a stub `yt-dlp` (`stub_ytdlp`) -- never a real one, no
-    /// network. The first clip occupies playback so the YouTube `Play` only
-    /// enqueues: mpv itself never touches the URL, isolating this test to
-    /// the metadata path.
+    /// A queued YouTube URL must eventually report a non-empty title,
+    /// length and thumbnail in `QueueStateMessage`, resolved via
+    /// `spawn_metadata_lookup` running a stub `yt-dlp` (`stub_ytdlp`) --
+    /// never a real one, no network. The first clip occupies playback so
+    /// the YouTube `Play` only enqueues: mpv itself never touches the URL,
+    /// isolating this test to the metadata path.
     #[test]
     fn queued_youtube_url_eventually_reports_title_and_duration() {
         let dir = scratch_dir("metadata-success");
         let ytdlp = stub_ytdlp(
             &dir,
             "yt-dlp",
-            r#"{"title": "A Charming Video", "duration": 212.5}"#,
+            r#"{"title": "A Charming Video", "duration": 212.5, "thumbnail": "https://i.ytimg.example/thumb.jpg"}"#,
             0,
         );
         let player =
@@ -5702,6 +5718,45 @@ mod tests {
         let item = item.expect("the queued youtube item to eventually report a title");
         assert_eq!(item.title.as_deref(), Some("A Charming Video"));
         assert_eq!(item.duration_secs, Some(212.5));
+        assert_eq!(
+            item.thumbnail.as_deref(),
+            Some("https://i.ytimg.example/thumb.jpg")
+        );
+    }
+
+    /// An uploaded image queued as a playable item (its `Play.url` is a
+    /// `file://` path into `ImageStore`'s own directory, see README's
+    /// "Image uploads (private extension)") must report an HTTP-reachable
+    /// thumbnail path in `QueueStateMessage` -- resolved synchronously at
+    /// `play` time, with no background lookup needed, unlike the YouTube
+    /// case above.
+    #[test]
+    fn queued_uploaded_image_reports_an_http_thumbnail_path_not_the_file_url() {
+        let player = headless_player();
+        let stored = player
+            .image_store()
+            .store(MINIMAL_PNG, "image/png")
+            .expect("store an uploaded image");
+        let file_url = player
+            .image_store()
+            .file_url_for(&stored.id)
+            .expect("file url for the stored image");
+
+        let play = PlayMessage {
+            url: Some(file_url),
+            container: Some("image/png".to_string()),
+            ..Default::default()
+        };
+        player.play(&play).expect("queue the uploaded image");
+
+        let state = player.queue_state();
+        let item = state.items.first().expect("the image must be queued");
+        let expected = format!("/images/{}", stored.id);
+        assert_eq!(
+            item.thumbnail.as_deref(),
+            Some(expected.as_str()),
+            "a queued uploaded image must surface an HTTP-reachable thumbnail path, not its file:// URL"
+        );
     }
 
     /// A live stream's `yt-dlp -j` output has a real `title` but
