@@ -40,7 +40,18 @@ tiny_http = "0.12"
 # HTTP stack through the daemon -- the same "smallest dependency that fits
 # this crate's style" reasoning as `tiny_http` above, just for the client
 # side instead of the server side.
-ureq = { version = "2", features = ["json"] }
+# `native-certs` makes ureq trust the OS's own certificate store
+# (`rustls-native-certs`) instead of only the bundled Mozilla root list
+# (`webpki-roots`) -- the same store the browser engine and every other
+# process on the box already trust. `probe_server` (this module's own
+# `/System/Info/Public` detection GET) is otherwise the one thing in this
+# daemon that talks real outbound HTTPS to a server the operator chose, and
+# a server behind a self-signed or private-CA certificate the OS trusts but
+# `webpki-roots` does not would make that GET fail -- silently, since a
+# probe failure only logs at `debug!` -- and look exactly like "this URL
+# isn't a Jellyfin server" from the outside, with no routing/string-matching
+# bug involved at all.
+ureq = { version = "2", features = ["json", "native-certs"] }
 # Blocking Chrome DevTools Protocol client (`daemon/src/cdp.rs`), used only to
 # drive the Jellyfin login page already displayed in the browser engine (click
 # its Quick Connect button, then read back the token/user/device id its own
