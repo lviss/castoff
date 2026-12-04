@@ -1007,13 +1007,16 @@ impl Player {
         }
     }
 
-    /// Remove every queue entry pointing at `url` (an uploaded image's own
-    /// `file://` URL, see `ImageStore::file_url_for`) and, if that included
-    /// the queue's current item, react exactly the way `auto_advance_queue`
-    /// does for an ordinary end-of-file skip: play whatever now takes its
-    /// place, or fall back to the idle clock if nothing does. Called with
-    /// `self.operation` already held, by `delete_image`/`delete_all_images`
-    /// below.
+    /// Remove every queue entry whose url matches `is_removed` (an uploaded
+    /// image's own `file://` URL, see `ImageStore::file_url_for`) and, if
+    /// that included the queue's current item, react exactly the way
+    /// `auto_advance_queue` does for an ordinary end-of-file skip: play
+    /// whatever now takes its place, or fall back to the idle clock if
+    /// nothing does -- a single step, taken once for the whole batch
+    /// `is_removed` matches, not once per matched entry (see
+    /// `delete_all_images`, the one caller that removes more than one
+    /// image's entries at a time). Called with `self.operation` already
+    /// held, by `delete_image`/`delete_all_images` below.
     ///
     /// `previous` in the `QueueRollback` threaded through here is always
     /// `None`, unlike `play`/`play_jumped_item`/`auto_advance_queue`: there
@@ -1027,10 +1030,14 @@ impl Player {
     /// this call returns -- see its own doc comment) also revert the queue
     /// position; a synchronous failure is reverted directly below, the same
     /// way `auto_advance_queue` and `play_jumped_item` do.
-    fn remove_queue_entries_for_url_locked(&self, url: &str) -> Result<()> {
+    fn remove_queue_entries_matching_locked(
+        &self,
+        mut is_removed: impl FnMut(&str) -> bool,
+    ) -> Result<()> {
         let (removal, next_item, landing_index) = {
             let mut queue = self.queue.lock().unwrap();
-            let removal = queue.remove_matching(|msg| msg.url.as_deref() == Some(url));
+            let removal =
+                queue.remove_matching(|msg| msg.url.as_deref().is_some_and(&mut is_removed));
             (removal, queue.current_item().cloned(), queue.position())
         };
         if removal.removed_count == 0 {
@@ -1083,20 +1090,27 @@ impl ImageDeletion for Player {
         let Some(url) = self.images.file_url_for(id) else {
             return Ok(false);
         };
-        self.remove_queue_entries_for_url_locked(&url)?;
+        self.remove_queue_entries_matching_locked(|entry_url| entry_url == url)?;
         Ok(self.images.delete(id))
     }
 
     /// Delete every stored image (`upload.rs`'s `DELETE /images` route --
     /// the Wallpapers screen's "delete all" action), with the same queue
-    /// cleanup as `delete_image` for each.
+    /// cleanup as `delete_image`, but as one queue mutation for the whole
+    /// batch: removing each image's queue entries separately would let an
+    /// intermediate survivor -- itself about to be deleted this same call --
+    /// actually start playing before the next iteration removes it too,
+    /// cascading through real mpv loads and overlay fades instead of
+    /// advancing once to the final survivor.
     fn delete_all_images(&self) -> Result<()> {
         let _operation = self.operation.lock().unwrap();
-        for image in self.images.list() {
-            if let Some(url) = self.images.file_url_for(&image.id) {
-                self.remove_queue_entries_for_url_locked(&url)?;
-            }
-        }
+        let urls: std::collections::HashSet<String> = self
+            .images
+            .list()
+            .iter()
+            .filter_map(|image| self.images.file_url_for(&image.id))
+            .collect();
+        self.remove_queue_entries_matching_locked(|entry_url| urls.contains(entry_url))?;
         self.images.delete_all();
         Ok(())
     }
