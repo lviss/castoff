@@ -1594,6 +1594,7 @@ fn jellyfin_queue_placeholder(
             container: Some("text/html".to_string()),
             title: now_playing.title,
             duration_secs: now_playing.duration_secs,
+            thumbnail: None,
         }],
         current_index: Some(0),
     })
