@@ -121,7 +121,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   actually mapped (confirmed empirically), so `current_canvas` falls back to the old fixed
   1920x1080 only in that narrow window, never as the steady-state behavior. `idle_screen.rs` has the
   same hardcoded-canvas pattern but was deliberately left alone: its only draws are a full-canvas
-  rect and centered clock text, neither of which has an equal-axis-trig defect like the spinner's --
+  rect and plain clock text, neither of which has an equal-axis-trig defect like the spinner's --
   a full rect looks identical whether stretched or not, and text stretching is a separate, much
   smaller-stakes cosmetic concern that was out of this fix's scope.
   This bug could not be reproduced with a plain CLI `mpv` instance driving `osd-overlay` directly
