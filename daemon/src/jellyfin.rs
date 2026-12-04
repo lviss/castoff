@@ -948,9 +948,9 @@ mod tests {
     fn origin_of_handles_an_item_share_deep_link_with_a_query_string_in_the_fragment() {
         assert_eq!(
             origin_of(
-                "https://jf.1660.vissfamily.com/web/#/details?id=0cd639d1af3bc9b507e27c554447df86&serverId=d588a0a8ed484c69bc45489e2565869c"
+                "https://sample-jf.example.com/web/#/details?id=0cd639d1af3bc9b507e27c554447df86&serverId=d588a0a8ed484c69bc45489e2565869c"
             ),
-            Some("https://jf.1660.vissfamily.com")
+            Some("https://sample-jf.example.com")
         );
     }
 
