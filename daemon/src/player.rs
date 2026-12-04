@@ -18,6 +18,7 @@ use crate::idle_screen::{IdleScreen, IdleScreenController, OnChange};
 use crate::images::ImageStore;
 use crate::overlay::PlaybackOverlay;
 use crate::queue::Queue;
+use crate::settings::{IdleSettings, SettingsStore};
 use crate::webpage::WebpageController;
 
 pub struct Player {
@@ -59,6 +60,12 @@ pub struct Player {
     /// idle-screen wallpaper rotation timer (`idle_screen.rs`, via the
     /// `on_wallpaper_tick` callback built in `build`).
     images: Arc<ImageStore>,
+    /// Persistent idle-screen display settings (clock format, idle-picture
+    /// rotation interval) the Android app gets/sets remotely via
+    /// `Opcode::RequestIdleSettings`/`SetIdleSettings` -- see `settings.rs`.
+    /// Shared with `idle` (`IdleScreenController`), which reads it live on
+    /// every redraw rather than needing a restart when it changes.
+    settings: SettingsStore,
     /// Broadcasts the latest `PlaybackUpdate`-shaped snapshot whenever any
     /// method below changes playback state, or an async transition does (a
     /// `PlaybackRestart`, an idle-screen show/hide, or the browser fallback
@@ -395,6 +402,7 @@ impl Player {
             Arc::new(ImageStore::from_env()),
             crate::metadata::ytdlp_program(),
             false,
+            crate::settings::default_state_path(),
         )
     }
 
@@ -415,6 +423,7 @@ impl Player {
             Arc::new(ImageStore::ephemeral_for_test()),
             crate::metadata::ytdlp_program(),
             false,
+            None,
         )
     }
 
@@ -429,6 +438,7 @@ impl Player {
             Arc::new(ImageStore::ephemeral_for_test()),
             crate::metadata::ytdlp_program(),
             false,
+            None,
         )
     }
 
@@ -451,6 +461,28 @@ impl Player {
             Arc::new(ImageStore::ephemeral_for_test()),
             ytdlp_program.to_string(),
             true,
+            None,
+        )
+    }
+
+    /// `with_browser`, but with idle-settings persistence pointed at
+    /// `settings_path` -- for tests exercising idle settings surviving a
+    /// simulated restart (the `settings.rs` counterpart to
+    /// `with_browser_and_state`'s queue persistence).
+    #[cfg(test)]
+    fn with_browser_and_settings_path(
+        mpv: Arc<Mpv>,
+        program: &str,
+        settings_path: PathBuf,
+    ) -> Result<Self> {
+        Self::build(
+            mpv,
+            Arc::new(WebpageController::with_program(program)),
+            None,
+            Arc::new(ImageStore::ephemeral_for_test()),
+            crate::metadata::ytdlp_program(),
+            false,
+            Some(settings_path),
         )
     }
 
@@ -461,11 +493,13 @@ impl Player {
         images: Arc<ImageStore>,
         ytdlp_program: String,
         metadata_lookup_inline: bool,
+        settings_path: Option<PathBuf>,
     ) -> Result<Self> {
         let (status_tx, _status_rx) =
             watch::channel(snapshot_status(&mpv, &webpage, false));
         let queue = Arc::new(Mutex::new(Queue::load(state_path.as_deref())));
         let (queue_tx, _queue_rx) = watch::channel(queue.lock().unwrap().to_state_message());
+        let settings = SettingsStore::load(settings_path);
         // Fires whenever `IdleScreenController` shows/hides a screen (idle <->
         // active transitions the `Player` methods below don't themselves
         // cover, e.g. the eof-watcher bringing the clock back on a natural
@@ -540,6 +574,7 @@ impl Player {
             Some(on_change),
             Some(on_eof),
             Some(on_wallpaper_tick),
+            settings.clone(),
         ));
         let eof_watcher = idle.spawn_eof_watcher();
         let async_watcher = spawn_async_event_watcher(
@@ -576,6 +611,7 @@ impl Player {
             queue,
             state_path,
             images,
+            settings,
             status_tx,
             queue_tx,
             ytdlp_program,
@@ -989,6 +1025,20 @@ impl Player {
         } else {
             anyhow::bail!("no uploaded image with id {id:?}")
         }
+    }
+
+    /// The current idle-screen settings (`Opcode::RequestIdleSettings`/
+    /// `SetIdleSettings`'s reply).
+    pub fn idle_settings(&self) -> IdleSettings {
+        self.settings.get()
+    }
+
+    /// Set the idle-screen settings (`Opcode::SetIdleSettings`): clock
+    /// format and idle-picture rotation interval. Persisted immediately
+    /// (`SettingsStore::set`) and picked up live by the idle screen's own
+    /// render/rotation code on its next ~1s tick -- no restart needed.
+    pub fn set_idle_settings(&self, settings: IdleSettings) {
+        self.settings.set(settings);
     }
 }
 
@@ -3599,7 +3649,7 @@ mod tests {
     /// is still reported as `Idle` to FCast clients even though mpv itself
     /// now has a file loaded. `State::last_wallpaper_change` starts `None`,
     /// so this rotates on the very first tick rather than waiting a full
-    /// `WALLPAPER_ROTATION_INTERVAL` -- what makes this a fast test.
+    /// configured picture-duration interval -- what makes this a fast test.
     #[test]
     fn idle_wallpaper_rotation_loads_a_tagged_image_while_idle() {
         let player = headless_player();
@@ -3622,6 +3672,90 @@ mod tests {
             player.idle_screen(),
             Some(IdleScreen::Clock),
             "the idle clock stays the current idle screen while a wallpaper rotates behind it"
+        );
+    }
+
+    /// A fresh `Player` with no persisted settings must start on the
+    /// documented defaults: 24-hour clock, 1-minute picture duration (see
+    /// `settings::IdleSettings::default`).
+    #[test]
+    fn idle_settings_default_to_twenty_four_hour_and_one_minute() {
+        let player = headless_player();
+        let settings = player.idle_settings();
+        assert!(settings.twenty_four_hour);
+        assert_eq!(settings.picture_duration_secs, 60);
+    }
+
+    /// `set_idle_settings` must both take effect immediately (read back via
+    /// `idle_settings`) and survive a simulated restart -- the same
+    /// persistence contract `Queue::save`/`Queue::load` give the play queue,
+    /// now exercised through `Player` rather than `settings::SettingsStore`
+    /// directly.
+    #[test]
+    fn set_idle_settings_persists_across_a_simulated_restart() {
+        let dir = scratch_dir("idle-settings-persist");
+        let settings_path = dir.join("idle_settings.json");
+
+        let player = Player::with_browser_and_settings_path(
+            headless_mpv(),
+            "/nonexistent/castoff-test-browser",
+            settings_path.clone(),
+        )
+        .expect("create player");
+
+        let new_settings = IdleSettings {
+            twenty_four_hour: false,
+            picture_duration_secs: 300,
+        };
+        player.set_idle_settings(new_settings);
+        assert_eq!(player.idle_settings(), new_settings);
+
+        let reopened = Player::with_browser_and_settings_path(
+            headless_mpv(),
+            "/nonexistent/castoff-test-browser",
+            settings_path,
+        )
+        .expect("reopen player");
+        assert_eq!(
+            reopened.idle_settings(),
+            new_settings,
+            "a fresh Player must see what the previous one persisted"
+        );
+    }
+
+    /// `idle_screen.rs`'s wallpaper rotation must actually read the
+    /// *current* `picture_duration_secs` rather than a fixed interval:
+    /// setting it to 1 second must make a second tagged image rotate in well
+    /// within the default 60-second interval this replaces.
+    #[test]
+    fn idle_wallpaper_rotation_honors_a_configured_short_picture_duration() {
+        let player = headless_player();
+        player.set_idle_settings(IdleSettings {
+            twenty_four_hour: true,
+            picture_duration_secs: 1,
+        });
+        let images = player.image_store();
+        let first = images.store(MINIMAL_PNG, "image/png").expect("store first image");
+        let second = images
+            .store(MINIMAL_PNG, "image/png")
+            .expect("store second image");
+        assert!(images.set_wallpaper(&first.id, true), "first id must be found");
+        assert!(images.set_wallpaper(&second.id, true), "second id must be found");
+
+        wait_until(
+            &player.mpv,
+            |mpv| !mpv.get_property::<bool>("idle-active").unwrap_or(true),
+            "the first wallpaper rotation",
+        );
+        let first_path: String = player.mpv.get_property("path").unwrap_or_default();
+
+        wait_until(
+            &player.mpv,
+            |mpv| {
+                let path: String = mpv.get_property("path").unwrap_or_default();
+                !path.is_empty() && path != first_path
+            },
+            "a second wallpaper rotation within the configured 1-second duration",
         );
     }
 

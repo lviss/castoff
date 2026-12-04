@@ -96,6 +96,9 @@ Implemented opcodes (all of FCast v2's playback-control surface):
 | `QueueJumpToIndex` (19, private extension) | sender -> receiver | moves straight to an arbitrary queue index (`QueueJumpToIndexMessage`) and plays it; replies with `QueueState`. A no-op (still replies) for an out-of-range index |
 | `SetImageWallpaper` (20, private extension) | sender -> receiver | tags or untags a previously-uploaded image (by the id the upload endpoint returned) for idle-screen wallpaper rotation; replies with `ImageWallpaperUpdate` (see [Image uploads (private extension)](#image-uploads-private-extension)) |
 | `ImageWallpaperUpdate` (21, private extension) | receiver -> sender | confirms the wallpaper tag `SetImageWallpaper` just set |
+| `RequestIdleSettings` (22, private extension) | sender -> receiver | replies with `IdleSettingsUpdate` (see [Idle-screen settings (private extension)](#idle-screen-settings-private-extension)) |
+| `SetIdleSettings` (23, private extension) | sender -> receiver | sets the idle-screen clock format and picture-rotation duration (`SetIdleSettingsMessage`); replies with `IdleSettingsUpdate` |
+| `IdleSettingsUpdate` (24, private extension) | receiver -> sender | the current idle-screen settings; sent as the reply to either `RequestIdleSettings` or `SetIdleSettings` |
 
 Every connected sender keeps its FCast TCP connection open (`daemon/src/main.rs`'s
 `handle_connection` reads one persistent socket per sender, not a reconnect-per-command model),
@@ -234,13 +237,50 @@ and only the resulting id/URL crosses FCast, in an ordinary `Play`:
 - **Idle-screen wallpaper rotation.** While idle (no active queue playback) and at least one image
   is tagged, the idle clock's existing redraw timer also rotates the on-screen background through
   the tagged images in random order (never immediately repeating the previous pick when more than
-  one is tagged), on a fixed one-minute cadence (`idle_screen::WALLPAPER_ROTATION_INTERVAL` -- one
-  named constant, so a future configurable-interval follow-up only needs to change it in one place;
-  not implemented now). The clock itself keeps drawing on top exactly as it does over the plain
-  black idle background -- rotating in a wallpaper never removes or replaces the clock. mpv's own
+  one is tagged), on a cadence controlled by the `pictureDurationSecs` idle setting -- see [Idle-screen
+  settings (private extension)](#idle-screen-settings-private-extension) -- rather than a fixed
+  interval. The clock itself keeps drawing on top exactly as it does over the plain black idle
+  background -- rotating in a wallpaper never removes or replaces the clock. mpv's own
   `idle-active` property goes false once a wallpaper image is loaded, but FCast clients still see
   `PlaybackUpdate.state = Idle`: this is the idle screen, not content anyone asked to play. See
   [`daemon/src/idle_screen.rs`](daemon/src/idle_screen.rs).
+
+### Idle-screen settings (private extension)
+
+Two idle-screen display settings are remotely get/settable, so the Android app (a separate,
+not-yet-built follow-up task) can change them without any new daemon-side work: the idle clock's
+display format, and how long each idle-screen picture is shown before
+[rotating to the next one](#image-uploads-private-extension). Three new opcodes beyond
+`SetImageWallpaper`/`ImageWallpaperUpdate`'s 20-21, following the same single-combined-message
+pattern:
+
+- **Getting the current settings.** `RequestIdleSettings` (opcode 22, no body) replies with
+  `IdleSettingsUpdate` (opcode 24):
+  ```json
+  {"generationTime": 1699999999999, "twentyFourHourClock": true, "pictureDurationSecs": 60}
+  ```
+- **Setting both settings.** `SetIdleSettings` (opcode 23) carries both fields at once -- there is
+  no way to change just one without resending the other's current value:
+  ```json
+  {"twentyFourHourClock": false, "pictureDurationSecs": 300}
+  ```
+  The daemon replies with the same `IdleSettingsUpdate` shape `RequestIdleSettings` does, confirming
+  what was just set. See [`daemon/src/fcast.rs`](daemon/src/fcast.rs) for the exact
+  `SetIdleSettingsMessage`/`IdleSettingsUpdateMessage` shapes.
+- **`twentyFourHourClock`.** `true` renders the idle clock in 24-hour time (`HH:MM`); `false`
+  renders 12-hour time with an `AM`/`PM` suffix. Defaults to `true` (24-hour) -- the clock's
+  original, pre-setting behavior was always 24-hour, so this default preserves that instead of
+  silently changing existing behavior.
+- **`pictureDurationSecs`.** How long, in seconds, each idle-screen picture is shown before the
+  rotation above advances to the next tagged image. Defaults to `60` (1 minute). The Android app's
+  own UI (the follow-up task) is expected to offer a fixed set of choices -- 10s, 30s, 1m, 5m, 10m,
+  30m -- but the daemon itself accepts any value, the same way `SetVolume`/`SetSpeed` accept any
+  number rather than enforcing a fixed set of levels.
+- **Persistence.** Both settings are written to `idle_settings.json`, next to the play queue's own
+  persistence file, using the same state-directory resolution and write-then-rename/
+  missing-file-loads-as-defaults pattern `queue.rs` uses for the play queue -- see
+  [`daemon/src/settings.rs`](daemon/src/settings.rs). A change takes effect immediately (the idle
+  screen's own ~1s redraw timer reads the current settings live) and survives a daemon restart.
 
 ### How YouTube playback works
 
