@@ -46,8 +46,15 @@ const OSD_OVERLAY_FG_ID: i64 = 9001;
 /// independent.
 const CANVAS_WIDTH: i64 = 1920;
 const CANVAS_HEIGHT: i64 = 1080;
-/// ~33% of the canvas height.
-const CLOCK_FONT_SIZE: i64 = 356;
+/// ~16% of the canvas height -- half the original centered clock's size, to
+/// match the smaller bottom-right placement (a Chromecast-ambient-screen
+/// look, see `CLOCK_PADDING_X`/`CLOCK_PADDING_Y`).
+const CLOCK_FONT_SIZE: i64 = 178;
+
+/// Padding from the right/bottom canvas edges the clock's bottom-right
+/// corner sits at, so it doesn't touch the screen border.
+const CLOCK_PADDING_X: i64 = 80;
+const CLOCK_PADDING_Y: i64 = 60;
 
 /// See `IdleScreenController`'s `on_eof` field.
 pub(crate) type OnEof = Arc<dyn Fn(&IdleScreenController) -> bool + Send + Sync>;
@@ -61,8 +68,8 @@ pub(crate) type OnWallpaperTick = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>
 /// Content shown while nothing is playing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdleScreen {
-    /// A simple on-screen clock (local time, `HH:MM`), centered on a blank
-    /// background.
+    /// A simple on-screen clock (local time, `HH:MM`), anchored to the
+    /// bottom-right corner of a blank background.
     Clock,
 }
 
@@ -89,7 +96,7 @@ impl IdleScreen {
                 let alpha = 255 - opacity;
                 // A black rectangle covering the whole canvas -- so the last
                 // video frame doesn't linger behind the clock -- and the
-                // time, centered (`\an5`) at a large font size, are sent as
+                // time, anchored to the bottom-right corner (`\an3`), are sent as
                 // two separate ASS events/overlays: see `OSD_OVERLAY_BG_ID`'s
                 // doc comment for why they can't share one event.
                 let bg = format!(
@@ -125,15 +132,17 @@ impl IdleScreen {
     }
 }
 
-/// The clock text's ASS event, centered on the canvas at `CLOCK_FONT_SIZE`,
-/// shared by `IdleScreen::render` and `render_over_wallpaper` so the two
-/// backdrops (opaque black vs. a wallpaper image) draw an identical clock.
+/// The clock text's ASS event, anchored by its bottom-right corner
+/// (`\an3`) to the bottom-right of the canvas with `CLOCK_PADDING_X`/
+/// `CLOCK_PADDING_Y` margin, at `CLOCK_FONT_SIZE`, shared by
+/// `IdleScreen::render` and `render_over_wallpaper` so the two backdrops
+/// (opaque black vs. a wallpaper image) draw an identical clock.
 fn clock_fg_ass(alpha: u8) -> String {
     let text = local_time_hh_mm();
-    let cx = CANVAS_WIDTH / 2;
-    let cy = CANVAS_HEIGHT / 2;
+    let x = CANVAS_WIDTH - CLOCK_PADDING_X;
+    let y = CANVAS_HEIGHT - CLOCK_PADDING_Y;
     format!(
-        "{{\\an5\\pos({cx},{cy})\\1c&HFFFFFF&\\1a&H{alpha:02X}\\fs{fs}\\bord0\\shad0}}{text}",
+        "{{\\an3\\pos({x},{y})\\1c&HFFFFFF&\\1a&H{alpha:02X}\\fs{fs}\\bord0\\shad0}}{text}",
         fs = CLOCK_FONT_SIZE,
     )
 }

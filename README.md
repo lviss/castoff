@@ -612,7 +612,7 @@ folded in -- so a VM-only fix cannot accidentally land on one of the two command
 other. None of the VM-only settings apply to the appliance on real hardware.
 
 **What you should see.** A QEMU window, ~10-20 seconds of boot messages, then the appliance's
-**idle screen: a large white clock centred on a black screen**. That is the kiosk session (Cage
+**idle screen: a white clock in the bottom-right corner of a black screen**. That is the kiosk session (Cage
 running the daemon) up and drawing. It is not the desktop, and there is no menu, panel or
 cursor: the appliance is one fullscreen client, exactly as on the TV.
 
@@ -874,7 +874,7 @@ Put the card in a Raspberry Pi 4B, connect it to power and Ethernet or Wi-Fi (pe
 and boot it -- an HDMI display is optional, useful only for the visual check below, never required
 for network join. What to look for:
 
-- **The appliance's idle screen**: a large white clock centred on a black screen, the same as the
+- **The appliance's idle screen**: a white clock in the bottom-right corner of a black screen, the same as the
   VM (see above) -- that's Cage running the daemon as its one fullscreen client.
 - **The box is reachable on the LAN.** It advertises itself over mDNS/avahi (`castoff-rpi4.local`)
   and listens for FCast on port 46899; from another machine on the same network:
