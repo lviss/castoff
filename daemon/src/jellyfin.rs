@@ -938,6 +938,22 @@ mod tests {
         assert_eq!(origin_of("not-a-url"), None);
     }
 
+    /// The shape jellyfin-web itself puts in the address bar for an item --
+    /// and what a user's "Share" action actually copies -- carries its
+    /// query string *inside* the `#` fragment, after a `/web/` path. The
+    /// first of `/`, `?` or `#` in the string is still the `/` right after
+    /// the host, so this must strip exactly the same way a plain
+    /// `/web/index.html` URL does.
+    #[test]
+    fn origin_of_handles_an_item_share_deep_link_with_a_query_string_in_the_fragment() {
+        assert_eq!(
+            origin_of(
+                "https://jf.1660.vissfamily.com/web/#/details?id=0cd639d1af3bc9b507e27c554447df86&serverId=d588a0a8ed484c69bc45489e2565869c"
+            ),
+            Some("https://jf.1660.vissfamily.com")
+        );
+    }
+
     #[test]
     fn ticks_round_trip_through_seconds() {
         assert_eq!(secs_to_ticks(1.5), 15_000_000);
@@ -960,6 +976,12 @@ mod tests {
         // The bare origin itself (no path) is also a match.
         assert!(session.controls("http://jellyfin.lan:8096"));
         assert!(!session.controls("http://other.example.com/"));
+        // An item-share deep link (`#/details?id=...&serverId=...`) matches
+        // on origin exactly like a plain `/web/index.html` URL does -- see
+        // `origin_of_handles_an_item_share_deep_link_with_a_query_string_in_the_fragment`.
+        assert!(session.controls(
+            "http://jellyfin.lan:8096/web/#/details?id=abc123&serverId=def456"
+        ));
     }
 
     #[test]
@@ -1512,6 +1534,78 @@ mod tests {
         // sleep needed.
         drop(mock);
         assert_eq!(session.credentials(), None);
+    }
+
+    /// Regression test for a real-world bug report: sharing a Jellyfin
+    /// *item* link -- `<origin>/web/#/details?id=<item>&serverId=<server>`,
+    /// the shape jellyfin-web itself puts in the address bar and what a
+    /// user's "Share" action actually copies, as opposed to every other
+    /// test in this file's plain `<origin>/web/index.html` -- was suspected
+    /// of not being recognized as a Jellyfin endpoint at all. `origin_of`
+    /// stops at the first of `/`, `?` or `#`, so it already returns just the
+    /// origin for this shape (the first `/` lands right after the host,
+    /// before `web/`); this test exercises that through the real
+    /// `maybe_start_login` entry point end-to-end -- probe, TV-user-agent
+    /// relaunch, and the login dance -- rather than only the string helper,
+    /// so a regression anywhere in that path (not just `origin_of` itself)
+    /// would be caught here too.
+    #[test]
+    fn maybe_start_login_detects_a_jellyfin_server_from_an_item_share_deep_link_url() {
+        let dir = std::env::temp_dir().join(format!(
+            "castoff-jellyfin-deep-link-test-{}-{}",
+            std::process::id(),
+            free_port()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+
+        let mock = MockServer::sequence(vec![json!({ "ProductName": "Jellyfin Server" })]);
+        let origin = mock.base_url();
+        let url = format!(
+            "{origin}/web/#/details?id=0cd639d1af3bc9b507e27c554447df86&serverId=d588a0a8ed484c69bc45489e2565869c"
+        );
+        let session = Arc::new(JellyfinSession::ephemeral_for_test());
+        let operation = Arc::new(Mutex::new(()));
+
+        let browser = sleeping_stub_browser(&dir);
+        let webpage = Arc::new(WebpageController::with_program(
+            browser.to_str().expect("stub browser path must be UTF-8"),
+        ));
+        webpage.show(&url, false).expect("show the deep-link page");
+
+        maybe_start_login(&session, &webpage, &operation, &url);
+        // The only reliable signal that the probe matched this origin and
+        // `maybe_start_login` relaunched the page with the TV user agent --
+        // see `sleeping_stub_browser`'s doc comment for why.
+        wait_for_log_contains(&dir, "--user-agent=");
+
+        let (devtools_port, devtools) = serve_mock_devtools(vec![
+            json!(true),                     // Quick Connect button ready
+            json!(serde_json::Value::Null),  // the click itself
+            json!(true),                     // approved
+            json!({ "accessToken": "tok", "userId": "user", "deviceId": "device", "serverId": "srv-1" }),
+        ]);
+        write_devtools_active_port(&webpage.profile_dir(), devtools_port);
+
+        devtools.join().unwrap();
+        drop(mock);
+
+        let mut creds = None;
+        for _ in 0..50 {
+            if let Some(c) = session.credentials() {
+                creds = Some(c);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let creds = creds
+            .expect("login must complete for an item-share deep-link URL exactly as it does for a plain one");
+        assert_eq!(
+            creds.server_url, origin,
+            "credentials must be keyed by the server's origin, not the deep-link path"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Writes an executable stub standing in for the browser engine that
