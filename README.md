@@ -206,6 +206,17 @@ and only the resulting id/URL crosses FCast, in an ordinary `Play`:
   (see below and [Queueing (private extension)](#queueing-private-extension)). The daemon never
   resizes, re-encodes or generates a thumbnail of its own: this serves back exactly the bytes that
   were uploaded, same as a browser fetching any other static image URL.
+- **Deleting stored images.** `DELETE /images/<id>` deletes one stored image -- the Wallpapers
+  screen's per-photo delete action -- replying `204` on success or `404` for an unknown id.
+  `DELETE /images` deletes every stored image (the screen's "delete all" action), always replying
+  `204`, including when nothing was stored. Either way, any play-queue entry that plays the deleted
+  image directly (an uploaded image queued as a playable item, see below) is removed too, so the
+  queue never holds an item pointing at a file that no longer exists; if the removed entry was the
+  queue's current item, the daemon reacts exactly like an ordinary end-of-file auto-advance --
+  playing whatever is now next, or returning to the idle clock if nothing is (see
+  [Queueing (private extension)](#queueing-private-extension) and `Player::delete_image`/
+  `delete_all_images` in [`daemon/src/player.rs`](daemon/src/player.rs)). Deleting an image tagged
+  for wallpaper rotation also untags it, since there is nothing left to rotate to.
 - **Storage.** Each uploaded image is written under an `images/` subdirectory next to the queue's
   own persistence file, using the same state-directory resolution as
   `queue::default_state_path`/`Queue::save` (`CASTOFF_STATE_DIR`, then systemd's
