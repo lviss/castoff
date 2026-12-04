@@ -1015,15 +1015,18 @@ impl Player {
     /// `self.operation` already held, by `delete_image`/`delete_all_images`
     /// below.
     ///
-    /// No old position is threaded through as a `QueueRollback` to restore
-    /// here, unlike `play`/`play_jumped_item`/`auto_advance_queue`: there is
-    /// no sensible position to roll back *to* if this load also fails,
+    /// `previous` in the `QueueRollback` threaded through here is always
+    /// `None`, unlike `play`/`play_jumped_item`/`auto_advance_queue`: there
+    /// is no sensible position to roll back *to* if this load also fails,
     /// since the old current item is gone for good (its image was just
-    /// deleted), not merely superseded. But a failed load still must not be
-    /// left as the queue's reported current item -- the same invariant
-    /// those callers restore via `revert_queue_position`, just with `None`
-    /// (no current item) standing in for "no previous position exists"
-    /// instead of an old index.
+    /// deleted), not merely superseded. But the rollback's `index` still
+    /// has to travel with the submission exactly as those callers' do --
+    /// `execute_play` threads it into `Routing::submit` (see
+    /// `play_media`/`Routing`), which is what lets an *asynchronous*
+    /// failure (resolved later by `spawn_async_event_watcher`, well after
+    /// this call returns -- see its own doc comment) also revert the queue
+    /// position; a synchronous failure is reverted directly below, the same
+    /// way `auto_advance_queue` and `play_jumped_item` do.
     fn remove_queue_entries_for_url_locked(&self, url: &str) -> Result<()> {
         let (removal, next_item, landing_index) = {
             let mut queue = self.queue.lock().unwrap();
@@ -1039,31 +1042,32 @@ impl Player {
             return Ok(());
         }
         match next_item {
-            Some(item) => match execute_play(&self.handles(), &item, None) {
-                Ok(()) => {
-                    self.publish_status();
-                    Ok(())
-                }
-                Err(e) => {
-                    error!(
-                        error = %e,
-                        "failed to auto-advance past a deleted image's queue entry; stopping"
-                    );
-                    let result = self.stop_locked();
-                    if let Some(index) = landing_index {
+            Some(item) => {
+                let rollback = landing_index.map(|index| QueueRollback {
+                    index,
+                    previous: None,
+                });
+                match execute_play(&self.handles(), &item, rollback) {
+                    Ok(()) => {
+                        self.publish_status();
+                        Ok(())
+                    }
+                    Err(e) => {
+                        error!(
+                            error = %e,
+                            "failed to auto-advance past a deleted image's queue entry; stopping"
+                        );
+                        let result = self.stop_locked();
                         revert_queue_position(
                             &self.queue,
                             self.state_path.as_deref(),
                             &self.queue_tx,
-                            Some(QueueRollback {
-                                index,
-                                previous: None,
-                            }),
+                            rollback,
                         );
+                        result
                     }
-                    result
                 }
-            },
+            }
             None => self.stop_locked(),
         }
     }
