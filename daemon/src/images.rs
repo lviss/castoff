@@ -268,6 +268,41 @@ impl ImageStore {
             .map(|i| format!("/images/{}", i.id))
     }
 
+    /// Delete `id`: remove its manifest entry and its underlying file --
+    /// `upload.rs`'s `DELETE /images/<id>` route. Returns whether `id` was
+    /// found. The file removal is best-effort (a missing file is not an
+    /// error -- it leaves the same end state as if it had never existed;
+    /// anything else is logged, not propagated, matching `Manifest::save`'s
+    /// own best-effort disk-failure handling), since the manifest forgetting
+    /// the image is the outcome every caller actually depends on. Clears
+    /// `last_wallpaper_id` if it was `id`, so a later `pick_next_wallpaper`
+    /// never compares against an id that no longer exists.
+    pub fn delete(&self, id: &str) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(pos) = state.manifest.images.iter().position(|i| i.id == id) else {
+            return false;
+        };
+        let removed = state.manifest.images.remove(pos);
+        if state.last_wallpaper_id.as_deref() == Some(id) {
+            state.last_wallpaper_id = None;
+        }
+        remove_image_file(&self.dir.join(&removed.file_name), id);
+        state.manifest.save(self.manifest_path.as_deref());
+        true
+    }
+
+    /// Delete every stored image -- `upload.rs`'s `DELETE /images` route
+    /// (the Wallpapers screen's "delete all" action). One manifest save at
+    /// the end rather than one per entry, unlike calling `delete` in a loop.
+    pub fn delete_all(&self) {
+        let mut state = self.state.lock().unwrap();
+        for image in state.manifest.images.drain(..) {
+            remove_image_file(&self.dir.join(&image.file_name), &image.id);
+        }
+        state.last_wallpaper_id = None;
+        state.manifest.save(self.manifest_path.as_deref());
+    }
+
     /// Pick the next wallpaper image to show (see `idle_screen.rs`'s rotation
     /// timer): a random image currently tagged for wallpaper, avoiding an
     /// immediate repeat of the last pick when more than one is tagged.
@@ -285,6 +320,17 @@ impl ImageStore {
         let chosen = pick_random_avoiding_repeat(&tagged, previous.as_deref())?.clone();
         state.last_wallpaper_id = Some(chosen.id.clone());
         Some(self.dir.join(&chosen.file_name))
+    }
+}
+
+/// Remove a deleted image's underlying file at `path`, logging anything
+/// other than "already missing" rather than propagating it -- shared by
+/// `delete`/`delete_all`.
+fn remove_image_file(path: &Path, id: &str) {
+    if let Err(e) = std::fs::remove_file(path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            warn!(error = %e, id, ?path, "failed to remove a deleted image's underlying file");
+        }
     }
 }
 
@@ -514,6 +560,93 @@ mod tests {
             .thumbnail_path_for_file_url("file:///not/in/the/store.png")
             .is_none());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_removes_the_manifest_entry_and_the_underlying_file() {
+        let dir = scratch_dir("delete");
+        let store = ImageStore::with_dir(dir.clone());
+        let stored = store.store(b"bytes", "image/png").expect("store");
+        let path = store.path_for(&stored.id).expect("stored path");
+        assert!(path.exists(), "precondition: the file must exist");
+
+        assert!(store.delete(&stored.id), "id must be found");
+
+        assert!(store.get(&stored.id).is_none(), "manifest entry must be gone");
+        assert!(!path.exists(), "underlying file must be removed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_persists_across_a_reload() {
+        let dir = scratch_dir("delete-persist");
+        let store = ImageStore::with_dir(dir.clone());
+        let stored = store.store(b"bytes", "image/png").expect("store");
+        assert!(store.delete(&stored.id));
+
+        let reloaded = ImageStore::with_dir(dir.clone());
+        assert!(
+            reloaded.get(&stored.id).is_none(),
+            "a deletion must survive reloading the manifest from disk"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_on_an_unknown_id_reports_not_found() {
+        let dir = scratch_dir("delete-unknown");
+        let store = ImageStore::with_dir(dir.clone());
+        assert!(!store.delete("does-not-exist"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_clears_a_matching_last_wallpaper_id() {
+        let dir = scratch_dir("delete-wallpaper");
+        let store = ImageStore::with_dir(dir.clone());
+        let a = store.store(b"a", "image/png").expect("store a");
+        store.set_wallpaper(&a.id, true);
+        // Picking the only tagged image records it as `last_wallpaper_id`.
+        store.pick_next_wallpaper();
+
+        assert!(store.delete(&a.id));
+
+        // Re-tag a fresh image and confirm the stale `last_wallpaper_id`
+        // (the deleted id) cannot wrongly suppress it as "the previous
+        // pick" -- it must simply be returned, not panic or skip it.
+        let b = store.store(b"b", "image/png").expect("store b");
+        store.set_wallpaper(&b.id, true);
+        assert_eq!(
+            store.pick_next_wallpaper().map(|p| p.file_name().unwrap().to_owned()),
+            Some(std::path::PathBuf::from(&b.file_name).into_os_string())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_all_removes_every_manifest_entry_and_file() {
+        let dir = scratch_dir("delete-all");
+        let store = ImageStore::with_dir(dir.clone());
+        let a = store.store(b"a", "image/png").expect("store a");
+        let b = store.store(b"b", "image/jpeg").expect("store b");
+        let path_a = store.path_for(&a.id).expect("path a");
+        let path_b = store.path_for(&b.id).expect("path b");
+
+        store.delete_all();
+
+        assert!(store.list().is_empty(), "manifest must be empty");
+        assert!(!path_a.exists(), "a's file must be removed");
+        assert!(!path_b.exists(), "b's file must be removed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_all_on_an_empty_store_is_a_no_op() {
+        let dir = scratch_dir("delete-all-empty");
+        let store = ImageStore::with_dir(dir.clone());
+        store.delete_all();
+        assert!(store.list().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

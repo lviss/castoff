@@ -71,6 +71,19 @@ pub enum Opcode {
     /// receiver -> sender: confirms the wallpaper tag `SetImageWallpaper`
     /// just set.
     ImageWallpaperUpdate = 21,
+    // --- castoff private extension: idle-screen display settings
+    // (clock format, idle-picture rotation interval), remotely
+    // get/settable by the Android app -- see README's "Idle-screen settings
+    // (private extension)".
+    /// sender -> receiver: ask for the current idle-screen settings; replies
+    /// `IdleSettingsUpdate`.
+    RequestIdleSettings = 22,
+    /// sender -> receiver: set the idle-screen settings
+    /// (`SetIdleSettingsMessage`); replies `IdleSettingsUpdate`.
+    SetIdleSettings = 23,
+    /// receiver -> sender: the current idle-screen settings. Sent as the
+    /// reply to either `RequestIdleSettings` or `SetIdleSettings`.
+    IdleSettingsUpdate = 24,
     // --- castoff private extension: directional/select remote navigation
     // for a Jellyfin page (`daemon/src/jellyfin.rs`). Jellyfin's own
     // `GeneralCommand` vocabulary already includes `MoveUp`/`MoveDown`/
@@ -85,7 +98,7 @@ pub enum Opcode {
     /// (`RemoteCommandMessage`) to whichever source currently accepts one
     /// (today: a displayed Jellyfin page). Replies `PlaybackUpdate`, the
     /// same acknowledgement shape `Pause`/`Resume`/etc. already use.
-    RemoteCommand = 22,
+    RemoteCommand = 25,
 }
 
 impl Opcode {
@@ -113,7 +126,10 @@ impl Opcode {
             19 => Opcode::QueueJumpToIndex,
             20 => Opcode::SetImageWallpaper,
             21 => Opcode::ImageWallpaperUpdate,
-            22 => Opcode::RemoteCommand,
+            22 => Opcode::RequestIdleSettings,
+            23 => Opcode::SetIdleSettings,
+            24 => Opcode::IdleSettingsUpdate,
+            25 => Opcode::RemoteCommand,
             _ => return None,
         })
     }
@@ -397,6 +413,33 @@ pub struct ImageWallpaperUpdateMessage {
     pub wallpaper: bool,
 }
 
+/// castoff private extension (see `Opcode::SetIdleSettings`): the idle-screen
+/// display settings a sender wants to set. Both fields are always sent
+/// together, following the same single-combined-message shape
+/// `SetImageWallpaperMessage` uses.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetIdleSettingsMessage {
+    /// `true` for a 24-hour idle-screen clock, `false` for 12-hour AM/PM.
+    pub twenty_four_hour_clock: bool,
+    /// How long, in seconds, each idle-screen picture is shown before
+    /// rotating to the next one. The Android app presents a fixed set of
+    /// choices (10/30/60/300/600/1800), but the daemon itself accepts any
+    /// value, the same way `SetVolumeMessage`/`SetSpeedMessage` accept any
+    /// `f64` rather than enforcing a fixed set of levels.
+    pub picture_duration_secs: u32,
+}
+
+/// castoff private extension: `RequestIdleSettings`/`SetIdleSettings`'s
+/// reply, confirming the idle-screen settings currently in effect.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdleSettingsUpdateMessage {
+    pub generation_time: u64,
+    pub twenty_four_hour_clock: bool,
+    pub picture_duration_secs: u32,
+}
+
 /// castoff private extension (see `Opcode::RemoteCommand`): a
 /// directional/select command, matching Jellyfin's own `GeneralCommand`
 /// vocabulary (`MediaBrowser.Model/Session/GeneralCommandType.cs`) 1:1 since
@@ -515,5 +558,31 @@ mod tests {
                 "container {container:?} must leave the decision to the daemon"
             );
         }
+    }
+
+    /// `SetIdleSettingsMessage`/`IdleSettingsUpdateMessage` are castoff
+    /// private-extension wire shapes (see `Opcode::SetIdleSettings`): assert
+    /// their JSON keys directly, the same way
+    /// `playback_update_state_serializes_as_numeric_on_the_wire` does for
+    /// `PlaybackUpdateMessage`, since a real sender only ever sees this JSON.
+    #[test]
+    fn idle_settings_messages_serialize_with_camel_case_keys() {
+        let set = SetIdleSettingsMessage {
+            twenty_four_hour_clock: false,
+            picture_duration_secs: 300,
+        };
+        let value: serde_json::Value = serde_json::to_value(set).unwrap();
+        assert_eq!(value["twentyFourHourClock"], serde_json::json!(false));
+        assert_eq!(value["pictureDurationSecs"], serde_json::json!(300));
+
+        let update = IdleSettingsUpdateMessage {
+            generation_time: 1234,
+            twenty_four_hour_clock: true,
+            picture_duration_secs: 60,
+        };
+        let value: serde_json::Value = serde_json::to_value(update).unwrap();
+        assert_eq!(value["generationTime"], serde_json::json!(1234));
+        assert_eq!(value["twentyFourHourClock"], serde_json::json!(true));
+        assert_eq!(value["pictureDurationSecs"], serde_json::json!(60));
     }
 }

@@ -62,6 +62,20 @@ pub struct Queue {
     next_id: u64,
 }
 
+/// Outcome of [`Queue::remove_matching`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueRemoval {
+    /// How many entries were removed.
+    pub removed_count: usize,
+    /// Whether the entries removed included the one at the position that
+    /// was current before the call -- i.e. the queue's "current" item was
+    /// itself removed, not merely shifted by the removal of some other
+    /// entry. `player.rs` uses this to decide whether to react the way
+    /// end-of-file auto-advance does (play whatever has taken its place, or
+    /// fall back to idle).
+    pub removed_current: bool,
+}
+
 impl Queue {
     /// Append `item` to the queue and return its index and id. `thumbnail`
     /// is resolved synchronously by the caller -- e.g. `player.rs`'s `play`
@@ -156,11 +170,66 @@ impl Queue {
     }
 
     /// Empty the queue and forget the current position -- see
-    /// `Player::queue_clear`. The first operation that actually removes
-    /// items from the queue (see the module doc comment).
+    /// `Player::queue_clear`.
     pub fn clear(&mut self) {
         self.items.clear();
         self.position = None;
+    }
+
+    /// The current item's `PlayMessage`, if any -- read by `player.rs`'s
+    /// `remove_queue_entries_matching_locked` after `remove_matching` to
+    /// find what (if anything) has taken a removed current item's place.
+    pub fn current_item(&self) -> Option<&PlayMessage> {
+        self.position
+            .and_then(|i| self.items.get(i))
+            .map(|entry| &entry.message)
+    }
+
+    /// Remove every entry whose `PlayMessage` matches `predicate` (e.g.
+    /// "plays this now-deleted image's file URL", see
+    /// `Player::delete_image`). `position` is adjusted so it still refers to
+    /// the same surviving entry as before the call; if the entry that *was*
+    /// current is itself removed, `position` instead lands on whatever
+    /// entry has taken its place (the next surviving entry, if any) -- the
+    /// same "skip forward" semantics `jump_forward`/auto-advance already
+    /// have, including their "nothing after it" no-op-to-`None` outcome
+    /// rather than erroring.
+    ///
+    /// This is the first queue mutation that can remove an *individual*
+    /// entry (previously only `clear` -- emptying everything -- ever shrank
+    /// the vector); `set_metadata`'s own id-based staleness check already
+    /// guards a lookup resolving for an entry this removed out from under
+    /// it, the same way it already does for `clear`.
+    pub fn remove_matching<F>(&mut self, mut predicate: F) -> QueueRemoval
+    where
+        F: FnMut(&PlayMessage) -> bool,
+    {
+        let old_position = self.position;
+        let mut kept = Vec::with_capacity(self.items.len());
+        let mut removed_count = 0;
+        let mut removed_current = false;
+        let mut landing_index = None;
+        for (i, entry) in self.items.drain(..).enumerate() {
+            let is_current = Some(i) == old_position;
+            if predicate(&entry.message) {
+                removed_count += 1;
+                if is_current {
+                    removed_current = true;
+                    landing_index = Some(kept.len());
+                }
+                continue;
+            }
+            if is_current {
+                landing_index = Some(kept.len());
+            }
+            kept.push(entry);
+        }
+        self.items = kept;
+        self.position = landing_index.filter(|&p| p < self.items.len());
+        QueueRemoval {
+            removed_count,
+            removed_current,
+        }
     }
 
     /// This queue's state as the wire shape sent to FCast senders (see
@@ -374,6 +443,149 @@ mod tests {
 
         assert_eq!(queue.position(), None);
         assert!(queue.to_state_message().items.is_empty());
+    }
+
+    #[test]
+    fn remove_matching_removes_a_non_current_entry_and_shifts_position() {
+        let mut queue = Queue::default();
+        queue.push(item("a"), None);
+        queue.push(item("b"), None);
+        queue.push(item("c"), None);
+        queue.set_position(Some(2)); // "c" is current.
+
+        let removal = queue.remove_matching(|msg| msg.url.as_deref() == Some("b"));
+
+        assert_eq!(
+            removal,
+            QueueRemoval {
+                removed_count: 1,
+                removed_current: false,
+            }
+        );
+        assert_eq!(
+            queue.current_item().and_then(|i| i.url.clone()),
+            Some("c".to_string()),
+            "the current item must stay current even though its index shifted down"
+        );
+        let state = queue.to_state_message();
+        assert_eq!(state.items.len(), 2);
+        assert_eq!(state.current_index, Some(1));
+    }
+
+    #[test]
+    fn remove_matching_on_the_current_item_lands_on_the_next_surviving_entry() {
+        let mut queue = Queue::default();
+        queue.push(item("a"), None);
+        queue.push(item("b"), None);
+        queue.push(item("c"), None);
+        queue.set_position(Some(1)); // "b" is current and gets removed.
+
+        let removal = queue.remove_matching(|msg| msg.url.as_deref() == Some("b"));
+
+        assert_eq!(
+            removal,
+            QueueRemoval {
+                removed_count: 1,
+                removed_current: true,
+            }
+        );
+        assert_eq!(
+            queue.current_item().and_then(|i| i.url.clone()),
+            Some("c".to_string()),
+            "removing the current item must land on whatever now takes its place"
+        );
+    }
+
+    #[test]
+    fn remove_matching_on_the_last_item_falls_back_to_no_current_item() {
+        let mut queue = Queue::default();
+        queue.push(item("a"), None);
+        queue.push(item("b"), None);
+        queue.set_position(Some(1)); // "b" is current, last, and gets removed.
+
+        let removal = queue.remove_matching(|msg| msg.url.as_deref() == Some("b"));
+
+        assert!(removal.removed_current);
+        assert_eq!(queue.position(), None, "nothing remains after the removed item");
+        assert!(queue.current_item().is_none());
+        assert_eq!(queue.to_state_message().items.len(), 1);
+    }
+
+    #[test]
+    fn remove_matching_can_remove_multiple_entries_in_one_call() {
+        let mut queue = Queue::default();
+        queue.push(item("a"), None);
+        queue.push(item("a"), None);
+        queue.push(item("b"), None);
+        queue.push(item("a"), None);
+        queue.set_position(Some(2)); // "b" is current and survives.
+
+        let removal = queue.remove_matching(|msg| msg.url.as_deref() == Some("a"));
+
+        assert_eq!(removal.removed_count, 3);
+        assert!(!removal.removed_current);
+        assert_eq!(
+            queue.current_item().and_then(|i| i.url.clone()),
+            Some("b".to_string())
+        );
+        assert_eq!(queue.to_state_message().items.len(), 1);
+    }
+
+    #[test]
+    fn remove_matching_with_no_matches_is_a_no_op() {
+        let mut queue = Queue::default();
+        queue.push(item("a"), None);
+        queue.push(item("b"), None);
+        queue.set_position(Some(1));
+
+        let removal = queue.remove_matching(|msg| msg.url.as_deref() == Some("does-not-exist"));
+
+        assert_eq!(
+            removal,
+            QueueRemoval {
+                removed_count: 0,
+                removed_current: false,
+            }
+        );
+        assert_eq!(queue.position(), Some(1));
+        assert_eq!(queue.to_state_message().items.len(), 2);
+    }
+
+    /// Regression test for the id-based staleness check in `set_metadata`:
+    /// a `remove_matching` call can reuse a vector index for an unrelated
+    /// surviving entry mid-call, the same way a `clear` followed by a
+    /// `push` already could across separate calls -- a metadata lookup
+    /// launched for the removed entry, at the index it held before removal,
+    /// must not overwrite whatever entry now occupies that same index.
+    #[test]
+    fn set_metadata_after_remove_matching_does_not_overwrite_the_shifted_entry_at_the_reused_index(
+    ) {
+        let mut queue = Queue::default();
+        let (removed_index, removed_id) = queue.push(item("a"), None);
+        let (_surviving_index, _) = queue.push(item("b"), None);
+
+        queue.remove_matching(|msg| msg.url.as_deref() == Some("a"));
+        assert_eq!(
+            queue.to_state_message().items[removed_index].url, "b",
+            "precondition: \"b\" must have shifted down into \"a\"'s old index"
+        );
+
+        // The stale lookup for "a" resolves after "b" has taken its slot.
+        queue.set_metadata(
+            removed_index,
+            removed_id,
+            Some("wrong title".to_string()),
+            Some(1.0),
+            Some("https://wrong.invalid/thumb.jpg".to_string()),
+        );
+
+        let state = queue.to_state_message();
+        assert_eq!(state.items.len(), 1);
+        assert_eq!(state.items[0].url, "b");
+        assert_eq!(
+            state.items[0].title, None,
+            "a stale lookup for the removed entry must not overwrite the surviving entry's metadata"
+        );
     }
 
     /// Regression test for the id-based staleness check in `set_metadata`:

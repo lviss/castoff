@@ -21,7 +21,24 @@ use crate::images::ImageStore;
 use crate::jellyfin::{JellyfinSession, NowPlaying};
 use crate::overlay::PlaybackOverlay;
 use crate::queue::Queue;
+use crate::settings::{IdleSettings, SettingsStore};
 use crate::webpage::WebpageController;
+
+/// What `upload.rs`'s `DELETE` routes need to react to an image being
+/// removed -- cleaning up any play-queue entry that plays it directly, and
+/// then removing the image itself -- without pulling a full `Player`/mpv
+/// core into that module's own lightweight HTTP tests (see `Handles` above
+/// for the same "bundle only what's needed" reasoning). `Player` is the
+/// only production implementation.
+pub trait ImageDeletion: Send + Sync {
+    /// Delete one stored image by id, first removing any queue entry that
+    /// plays it directly (see `Player::delete_image`). Returns whether `id`
+    /// was a known image.
+    fn delete_image(&self, id: &str) -> Result<bool>;
+    /// Delete every stored image, with the same queue cleanup per image
+    /// (see `Player::delete_all_images`).
+    fn delete_all_images(&self) -> Result<()>;
+}
 
 pub struct Player {
     mpv: Arc<Mpv>,
@@ -82,6 +99,12 @@ pub struct Player {
     /// confirmed "nothing playing" and let a jump act on `self.queue` while
     /// the client is still looking at the placeholder.
     jellyfin_placeholder_active: Arc<AtomicBool>,
+    /// Persistent idle-screen display settings (clock format, idle-picture
+    /// rotation interval) the Android app gets/sets remotely via
+    /// `Opcode::RequestIdleSettings`/`SetIdleSettings` -- see `settings.rs`.
+    /// Shared with `idle` (`IdleScreenController`), which reads it live on
+    /// every redraw rather than needing a restart when it changes.
+    settings: SettingsStore,
     /// Broadcasts the latest `PlaybackUpdate`-shaped snapshot whenever any
     /// method below changes playback state, or an async transition does (a
     /// `PlaybackRestart`, an idle-screen show/hide, or the browser fallback
@@ -436,6 +459,7 @@ impl Player {
             Arc::new(JellyfinSession::from_env()),
             crate::metadata::ytdlp_program(),
             false,
+            crate::settings::default_state_path(),
         )
     }
 
@@ -457,6 +481,7 @@ impl Player {
             Arc::new(JellyfinSession::ephemeral_for_test()),
             crate::metadata::ytdlp_program(),
             false,
+            None,
         )
     }
 
@@ -472,6 +497,7 @@ impl Player {
             Arc::new(JellyfinSession::ephemeral_for_test()),
             crate::metadata::ytdlp_program(),
             false,
+            None,
         )
     }
 
@@ -495,6 +521,7 @@ impl Player {
             Arc::new(JellyfinSession::ephemeral_for_test()),
             ytdlp_program.to_string(),
             true,
+            None,
         )
     }
 
@@ -516,6 +543,7 @@ impl Player {
             jellyfin,
             crate::metadata::ytdlp_program(),
             false,
+            None,
         )
     }
 
@@ -538,9 +566,33 @@ impl Player {
             jellyfin,
             ytdlp_program.to_string(),
             true,
+            None,
         )
     }
 
+    /// `with_browser`, but with idle-settings persistence pointed at
+    /// `settings_path` -- for tests exercising idle settings surviving a
+    /// simulated restart (the `settings.rs` counterpart to
+    /// `with_browser_and_state`'s queue persistence).
+    #[cfg(test)]
+    fn with_browser_and_settings_path(
+        mpv: Arc<Mpv>,
+        program: &str,
+        settings_path: PathBuf,
+    ) -> Result<Self> {
+        Self::build(
+            mpv,
+            Arc::new(WebpageController::with_program(program)),
+            None,
+            Arc::new(ImageStore::ephemeral_for_test()),
+            Arc::new(JellyfinSession::ephemeral_for_test()),
+            crate::metadata::ytdlp_program(),
+            false,
+            Some(settings_path),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn build(
         mpv: Arc<Mpv>,
         webpage: Arc<WebpageController>,
@@ -549,11 +601,13 @@ impl Player {
         jellyfin: Arc<JellyfinSession>,
         ytdlp_program: String,
         metadata_lookup_inline: bool,
+        settings_path: Option<PathBuf>,
     ) -> Result<Self> {
         let (status_tx, _status_rx) =
             watch::channel(snapshot_status(&mpv, &webpage, false));
         let queue = Arc::new(Mutex::new(Queue::load(state_path.as_deref())));
         let (queue_tx, _queue_rx) = watch::channel(queue.lock().unwrap().to_state_message());
+        let settings = SettingsStore::load(settings_path);
         // Fires whenever `IdleScreenController` shows/hides a screen (idle <->
         // active transitions the `Player` methods below don't themselves
         // cover, e.g. the eof-watcher bringing the clock back on a natural
@@ -634,6 +688,7 @@ impl Player {
             Some(on_change),
             Some(on_eof),
             Some(on_wallpaper_tick),
+            settings.clone(),
         ));
         let eof_watcher = idle.spawn_eof_watcher();
         let async_watcher = spawn_async_event_watcher(
@@ -674,6 +729,7 @@ impl Player {
             images,
             jellyfin,
             jellyfin_placeholder_active,
+            settings,
             status_tx,
             queue_tx,
             ytdlp_program,
@@ -942,6 +998,16 @@ impl Player {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn idle_screen(&self) -> Option<IdleScreen> {
         self.idle.current()
+    }
+
+    /// The currently-rotated idle-screen wallpaper's combined capture-date/
+    /// location label (see
+    /// `idle_screen::IdleScreenController::wallpaper_detail_label`), or
+    /// `None` while no wallpaper photo is showing or it had neither a
+    /// plausible EXIF capture date nor a resolvable GPS location.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn wallpaper_detail_label(&self) -> Option<String> {
+        self.idle.wallpaper_detail_label()
     }
 
     /// Whether a web page is currently displayed by the browser engine.
@@ -1259,6 +1325,131 @@ impl Player {
             anyhow::bail!("no uploaded image with id {id:?}")
         }
     }
+
+    /// The current idle-screen settings (`Opcode::RequestIdleSettings`/
+    /// `SetIdleSettings`'s reply).
+    pub fn idle_settings(&self) -> IdleSettings {
+        self.settings.get()
+    }
+
+    /// Set the idle-screen settings (`Opcode::SetIdleSettings`): clock
+    /// format and idle-picture rotation interval. Persisted immediately
+    /// (`SettingsStore::set`) and picked up live by the idle screen's own
+    /// render/rotation code on its next ~1s tick -- no restart needed.
+    pub fn set_idle_settings(&self, settings: IdleSettings) {
+        self.settings.set(settings);
+    }
+
+    /// Remove every queue entry whose url matches `is_removed` (an uploaded
+    /// image's own `file://` URL, see `ImageStore::file_url_for`) and, if
+    /// that included the queue's current item, react exactly the way
+    /// `auto_advance_queue` does for an ordinary end-of-file skip: play
+    /// whatever now takes its place, or fall back to the idle clock if
+    /// nothing does -- a single step, taken once for the whole batch
+    /// `is_removed` matches, not once per matched entry (see
+    /// `delete_all_images`, the one caller that removes more than one
+    /// image's entries at a time). Called with `self.operation` already
+    /// held, by `delete_image`/`delete_all_images` below.
+    ///
+    /// `previous` in the `QueueRollback` threaded through here is always
+    /// `None`, unlike `play`/`play_jumped_item`/`auto_advance_queue`: there
+    /// is no sensible position to roll back *to* if this load also fails,
+    /// since the old current item is gone for good (its image was just
+    /// deleted), not merely superseded. But the rollback's `index` still
+    /// has to travel with the submission exactly as those callers' do --
+    /// `execute_play` threads it into `Routing::submit` (see
+    /// `play_media`/`Routing`), which is what lets an *asynchronous*
+    /// failure (resolved later by `spawn_async_event_watcher`, well after
+    /// this call returns -- see its own doc comment) also revert the queue
+    /// position; a synchronous failure is reverted directly below, the same
+    /// way `auto_advance_queue` and `play_jumped_item` do.
+    fn remove_queue_entries_matching_locked(
+        &self,
+        mut is_removed: impl FnMut(&str) -> bool,
+    ) -> Result<()> {
+        let (removal, next_item, landing_index) = {
+            let mut queue = self.queue.lock().unwrap();
+            let removal =
+                queue.remove_matching(|msg| msg.url.as_deref().is_some_and(&mut is_removed));
+            (removal, queue.current_item().cloned(), queue.position())
+        };
+        if removal.removed_count == 0 {
+            return Ok(());
+        }
+        self.persist_queue();
+        self.publish_queue_state();
+        if !removal.removed_current {
+            return Ok(());
+        }
+        match next_item {
+            Some(item) => {
+                let rollback = landing_index.map(|index| QueueRollback {
+                    index,
+                    previous: None,
+                });
+                match execute_play(&self.handles(), &item, rollback) {
+                    Ok(()) => {
+                        self.publish_status();
+                        Ok(())
+                    }
+                    Err(e) => {
+                        error!(
+                            error = %e,
+                            "failed to auto-advance past a deleted image's queue entry; stopping"
+                        );
+                        let result = self.stop_locked();
+                        revert_queue_position(
+                            &self.queue,
+                            self.state_path.as_deref(),
+                            &self.queue_tx,
+                            &self.webpage,
+                            &self.jellyfin,
+                            &self.jellyfin_placeholder_active,
+                            rollback,
+                        );
+                        result
+                    }
+                }
+            }
+            None => self.stop_locked(),
+        }
+    }
+}
+
+impl ImageDeletion for Player {
+    /// Delete one stored image by id (`upload.rs`'s `DELETE /images/<id>`
+    /// route), first removing any play-queue entry that plays it directly
+    /// so the queue never holds a broken item once the underlying file is
+    /// gone. Returns whether `id` was a known image.
+    fn delete_image(&self, id: &str) -> Result<bool> {
+        let _operation = self.operation.lock().unwrap();
+        let Some(url) = self.images.file_url_for(id) else {
+            return Ok(false);
+        };
+        self.remove_queue_entries_matching_locked(|entry_url| entry_url == url)?;
+        Ok(self.images.delete(id))
+    }
+
+    /// Delete every stored image (`upload.rs`'s `DELETE /images` route --
+    /// the Wallpapers screen's "delete all" action), with the same queue
+    /// cleanup as `delete_image`, but as one queue mutation for the whole
+    /// batch: removing each image's queue entries separately would let an
+    /// intermediate survivor -- itself about to be deleted this same call --
+    /// actually start playing before the next iteration removes it too,
+    /// cascading through real mpv loads and overlay fades instead of
+    /// advancing once to the final survivor.
+    fn delete_all_images(&self) -> Result<()> {
+        let _operation = self.operation.lock().unwrap();
+        let urls: std::collections::HashSet<String> = self
+            .images
+            .list()
+            .iter()
+            .filter_map(|image| self.images.file_url_for(&image.id))
+            .collect();
+        self.remove_queue_entries_matching_locked(|entry_url| urls.contains(entry_url))?;
+        self.images.delete_all();
+        Ok(())
+    }
 }
 
 /// Test-only: without this, a test's real headless mpv core (see
@@ -1271,16 +1462,30 @@ impl Player {
 /// creation) -- the actual mechanism behind the "several dozen real headless
 /// mpv cores" hazard `headless_mpv`'s doc comment describes, which
 /// `RUST_TEST_THREADS=1` alone does not prevent: it only serializes
-/// concurrent *creation*, not this indefinite accumulation. Sending mpv's
-/// `quit` command triggers a real core shutdown, which broadcasts
-/// `Event::Shutdown` to every handle bound to it (the main one and every
-/// `create_client` one), waking each blocked watcher; joining them then
-/// guarantees the core is actually gone -- not just asked to go -- before
-/// the next test's `headless_mpv()` runs. Production never drops its one
-/// `Player` before process exit, so this never runs there.
+/// concurrent *creation*, not this indefinite accumulation.
+///
+/// This used to just send mpv's `quit` command and join `watcher_threads`,
+/// relying on `self.mpv`'s eventual `Arc` drop (libmpv2's `Mpv::Drop`) to
+/// call `mpv_destroy` once every clone (this field, plus the ones
+/// `IdleScreenController` and `PlaybackOverlay` each hold) is gone -- which
+/// is still exactly what this impl does, for only those two client-held
+/// fields now rather than the untracked refresh/spinner threads too (below).
+/// The refresh/spinner thread joins here are real, independently-worth-fixing
+/// concurrency hazards, but neither was the underlying SIGSEGV's root cause:
+/// that was a `libmpv2` `create_client` use-after-free, fixed at its two call
+/// sites in `spawn_async_event_watcher`/`spawn_lifecycle_watcher`. See
+/// AGENTS.md's entry on this bug for the full investigation and the valgrind
+/// evidence that settled it.
 #[cfg(test)]
 impl Drop for Player {
     fn drop(&mut self) {
+        // Both of these poll/sleep on their own timer rather than blocking on
+        // mpv's event queue, so nothing about the `quit` below wakes them;
+        // left running, either can still be mid-`mpv.command()` on the
+        // shared core once it starts tearing down. Must run before `quit`,
+        // see each one's own doc comment.
+        self.idle.shutdown_refresh_threads();
+        self.overlay.shutdown_spinner_threads();
         let _ = self.mpv.command("quit", &[]);
         for handle in self.watcher_threads.drain(..) {
             let _ = handle.join();
@@ -1945,8 +2150,22 @@ fn spawn_async_event_watcher(
     status_tx: watch::Sender<PlaybackUpdateMessage>,
     queue: QueueHandles,
 ) -> Result<std::thread::JoinHandle<()>> {
+    // `None`, not `Some("castoff-event-watcher")`: libmpv2 6.0.0's
+    // `create_client` passes `CString::new(name)?.as_ptr()` straight into the
+    // FFI call -- the `CString` is a temporary in the `if` body's tail
+    // expression, freed at the end of that `if` body, before
+    // `mpv_create_client` is entered and ever reads through the pointer it
+    // was just handed. Confirmed via `valgrind` memcheck as a real
+    // use-after-free inside mpv's own `mp_new_client` (an `strlen` on already
+    // -freed memory), not a hypothetical: this is the actual root cause of
+    // this project's long-standing intermittent SIGSEGV (see AGENTS.md) --
+    // the corrupted read there was heap-adjacent to, and ultimately
+    // corrupted, state a *later* `enable_event` call crashed dereferencing.
+    // `None` takes the FFI call's own `ptr::null()` branch instead, which
+    // this bug cannot reach; the name was cosmetic (only used in mpv's own
+    // logs), so losing it costs nothing here.
     let events = mpv
-        .create_client(Some("castoff-event-watcher"))
+        .create_client(None)
         .map_err(|e| anyhow::anyhow!("failed to create mpv event client: {e:?}"))?;
     // A fresh client doesn't necessarily have these enabled; ask explicitly
     // for the ones this watcher depends on.
@@ -2151,8 +2370,10 @@ fn spawn_lifecycle_watcher(
     webpage: Arc<WebpageController>,
     status_tx: watch::Sender<PlaybackUpdateMessage>,
 ) -> Result<std::thread::JoinHandle<()>> {
+    // `None`: see `spawn_async_event_watcher`'s `create_client` call for why
+    // -- the same libmpv2 `create_client` use-after-free applies here too.
     let events = mpv
-        .create_client(Some("castoff-lifecycle"))
+        .create_client(None)
         .map_err(|e| anyhow::anyhow!("failed to create mpv lifecycle client: {e:?}"))?;
     // A fresh client doesn't necessarily have these enabled; ask explicitly
     // for the two this watcher depends on.
@@ -2301,6 +2522,27 @@ pub(crate) fn now_millis() -> u64 {
 /// `metadata_lookup_never_leaves_a_background_thread_racing_a_later_real_mpv_core`.
 /// Production (`Player::play`) still spawns the real background thread, since
 /// queuing a video must never block on the lookup.
+///
+/// (4)/(5), found later (2026-12-02/03) investigating a fresh occurrence of the
+/// same `SIGSEGV`: `IdleScreenController::show`'s ~1s idle-clock refresh
+/// thread and `PlaybackOverlay::spawn_spinner`'s loading-spinner thread each
+/// had the same shape as (3) -- an untracked `std::thread::spawn` whose
+/// `JoinHandle` was simply discarded -- except each only exited on its own
+/// *generation* changing (a later `show`/`hide`, or a later
+/// `play`/`clear`/`reveal`), never on `Event::Shutdown`, so a test that
+/// dropped `Player` before anything else touched that generation left it
+/// genuinely still running, still periodically calling into `mpv`. Fixed the
+/// same way as the watcher threads above (see `Player`'s `Drop` impl):
+/// `IdleScreenController::shutdown_refresh_threads` and
+/// `PlaybackOverlay::shutdown_spinner_threads` each set a sticky flag and
+/// `unpark` (rather than wait out) every thread they have ever spawned, then
+/// join all of them, called from `Player::Drop` before it sends `quit`. See
+/// `idle_clock_and_spinner_threads_never_leave_a_background_thread_racing_a_later_real_mpv_core`.
+/// **Fixing (4)/(5) (and (1)-(3)) did not eliminate the crash.** The actual
+/// root cause was a `libmpv2` `create_client` use-after-free, found and fixed
+/// separately (see AGENTS.md's entry on this bug for the valgrind evidence);
+/// do not treat a future occurrence as explained by (1)-(5) without
+/// confirming the current backtrace actually matches one of them.
 #[cfg(test)]
 pub(crate) fn headless_mpv() -> Arc<Mpv> {
     Arc::new(
@@ -2704,6 +2946,77 @@ mod tests {
         0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     ];
 
+    /// A CRC-32 (the IEEE 802.3/zlib/PNG polynomial), needed to hand-build a
+    /// PNG chunk for `minimal_png_with_exif_date`'s inserted `eXIf` chunk --
+    /// not worth a dependency for one test fixture.
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    /// `MINIMAL_PNG` with a real EXIF `DateTimeOriginal` of `date` embedded
+    /// in PNG's own `eXIf` ancillary chunk (inserted right after `IHDR`,
+    /// before `IDAT` -- `exif::Reader` reads PNG's `eXIf` chunk directly, see
+    /// `photo_metadata.rs`'s doc comment). Still the exact same decodable 1x1
+    /// pixel stream as `MINIMAL_PNG`, so mpv's real `idle-active` transition
+    /// used to detect wallpaper rotation below stays just as deterministic
+    /// as the plain-`MINIMAL_PNG` rotation test's.
+    fn minimal_png_with_exif_date(date: &[u8; 19]) -> Vec<u8> {
+        let exif_tiff =
+            crate::photo_metadata::build_tiff_with_date_field(0x9003 /* DateTimeOriginal */, date);
+        let mut type_and_data = Vec::with_capacity(4 + exif_tiff.len());
+        type_and_data.extend_from_slice(b"eXIf");
+        type_and_data.extend_from_slice(&exif_tiff);
+        let mut chunk = Vec::with_capacity(4 + type_and_data.len() + 4);
+        chunk.extend_from_slice(&(exif_tiff.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(&type_and_data);
+        chunk.extend_from_slice(&crc32(&type_and_data).to_be_bytes());
+
+        const IHDR_END: usize = 33; // PNG signature (8) + IHDR chunk (25).
+        let mut png = MINIMAL_PNG[..IHDR_END].to_vec();
+        png.extend_from_slice(&chunk);
+        png.extend_from_slice(&MINIMAL_PNG[IHDR_END..]);
+        png
+    }
+
+    /// `MINIMAL_PNG` with a real GPS EXIF fix embedded the same way
+    /// `minimal_png_with_exif_date` embeds a capture date, but via
+    /// `photo_metadata::build_tiff_with_gps_field` -- exercises the
+    /// end-to-end wallpaper-rotation path for the location label the same
+    /// way that sibling fixture exercises it for the date label.
+    fn minimal_png_with_exif_gps(
+        lat_dms: [(u32, u32); 3],
+        lat_ref: u8,
+        lon_dms: [(u32, u32); 3],
+        lon_ref: u8,
+    ) -> Vec<u8> {
+        let exif_tiff =
+            crate::photo_metadata::build_tiff_with_gps_field(lat_dms, lat_ref, lon_dms, lon_ref);
+        let mut type_and_data = Vec::with_capacity(4 + exif_tiff.len());
+        type_and_data.extend_from_slice(b"eXIf");
+        type_and_data.extend_from_slice(&exif_tiff);
+        let mut chunk = Vec::with_capacity(4 + type_and_data.len() + 4);
+        chunk.extend_from_slice(&(exif_tiff.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(&type_and_data);
+        chunk.extend_from_slice(&crc32(&type_and_data).to_be_bytes());
+
+        const IHDR_END: usize = 33; // PNG signature (8) + IHDR chunk (25).
+        let mut png = MINIMAL_PNG[..IHDR_END].to_vec();
+        png.extend_from_slice(&chunk);
+        png.extend_from_slice(&MINIMAL_PNG[IHDR_END..]);
+        png
+    }
+
     /// A loopback HTTP server that serves `body` with a `Content-Length`, like
     /// a plain media file host. Returns the port it is listening on.
     fn serve_media(body: Vec<u8>) -> u16 {
@@ -2927,10 +3240,18 @@ mod tests {
 
         player.play(&msg).expect("second play");
 
-        let paused: bool = player.mpv.get_property("pause").unwrap_or(true);
-        assert!(
-            !paused,
-            "second play() must not leave mpv paused on the reloaded clip's first frame"
+        // Poll rather than a single synchronous read: the replayed clip is
+        // itself only 1s long, and `keep-open=yes` re-pauses mpv the instant
+        // it reaches its own eof, so an unlucky scheduling stall of ~1s
+        // between the unpause call and the read could let the clip reach
+        // eof and re-pause before a single check saw it unpaused --
+        // indistinguishable from the real bug this test guards against, but
+        // actually just insufficient margin. `wait_until`'s default 5s
+        // budget is far wider than any realistic stall.
+        wait_until(
+            &player.mpv,
+            |mpv| !mpv.get_property::<bool>("pause").unwrap_or(true),
+            "second play() to unpause the reloaded clip's first frame",
         );
         wait_until(
             &player.mpv,
@@ -5045,7 +5366,7 @@ mod tests {
     /// is still reported as `Idle` to FCast clients even though mpv itself
     /// now has a file loaded. `State::last_wallpaper_change` starts `None`,
     /// so this rotates on the very first tick rather than waiting a full
-    /// `WALLPAPER_ROTATION_INTERVAL` -- what makes this a fast test.
+    /// configured picture-duration interval -- what makes this a fast test.
     #[test]
     fn idle_wallpaper_rotation_loads_a_tagged_image_while_idle() {
         let player = headless_player();
@@ -5068,6 +5389,165 @@ mod tests {
             player.idle_screen(),
             Some(IdleScreen::Clock),
             "the idle clock stays the current idle screen while a wallpaper rotates behind it"
+        );
+        assert_eq!(
+            player.wallpaper_detail_label(),
+            None,
+            "a wallpaper image with no EXIF capture-date/GPS metadata must show no detail label"
+        );
+    }
+
+    /// A wallpaper photo that does carry a plausible EXIF `DateTimeOriginal`
+    /// must have it surfaced for idle-screen display under the clock (see
+    /// `idle_screen.rs`'s `clock_fg_ass`), read from the photo's own
+    /// metadata rather than any filesystem timestamp.
+    #[test]
+    fn idle_wallpaper_rotation_surfaces_the_photos_exif_capture_date() {
+        let player = headless_player();
+        let images = player.image_store();
+        let png = minimal_png_with_exif_date(b"2024:06:08 12:34:56");
+        let stored = images.store(&png, "image/png").expect("store test image");
+        assert!(images.set_wallpaper(&stored.id, true), "id must be found");
+
+        wait_until(
+            &player.mpv,
+            |mpv| !mpv.get_property::<bool>("idle-active").unwrap_or(true),
+            "the idle-screen rotation to load the tagged wallpaper image",
+        );
+
+        assert_eq!(
+            player.wallpaper_detail_label(),
+            Some("June 8, 2024".to_string()),
+            "the photo's own EXIF DateTimeOriginal must be surfaced, not a file timestamp"
+        );
+    }
+
+    /// A wallpaper photo that carries a plausible GPS EXIF fix must have its
+    /// nearest big city surfaced for idle-screen display under the clock --
+    /// the end-to-end sibling of the capture-date test above, for the new
+    /// location half (`geocode::nearest_city`, offline, no network/API key).
+    /// The fixture's coordinates are Monterey, CA's own (from the vendored
+    /// `cities15000` dataset), so this must resolve back to itself flatly.
+    #[test]
+    fn idle_wallpaper_rotation_surfaces_the_photos_gps_location() {
+        let player = headless_player();
+        let images = player.image_store();
+        let png = minimal_png_with_exif_gps(
+            [(36, 1), (36, 1), (864, 1000)],
+            b'N',
+            [(121, 1), (53, 1), (40848, 1000)],
+            b'W',
+        );
+        let stored = images.store(&png, "image/png").expect("store test image");
+        assert!(images.set_wallpaper(&stored.id, true), "id must be found");
+
+        // `loadfile` only queues mpv's load, and `idle-active` can flip to
+        // `false` (mpv itself starting to decode) before this thread's own
+        // synchronous `location_label`/`geocode::nearest_city` computation
+        // -- a linear scan over the full vendored dataset, unlike the date
+        // label's cheap string formatting -- has actually landed under
+        // `maybe_rotate_wallpaper`'s state lock, especially under the CPU
+        // contention of other tests' real mpv cores running concurrently.
+        // Poll the label itself rather than `idle-active` as a readiness
+        // proxy for it.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut label = None;
+        while Instant::now() < deadline {
+            label = player.wallpaper_detail_label();
+            if label.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        assert_eq!(
+            label,
+            Some("Monterey, CA".to_string()),
+            "the photo's own EXIF GPS fix must resolve to the nearest big city, not be ignored"
+        );
+    }
+
+    /// A fresh `Player` with no persisted settings must start on the
+    /// documented defaults: 24-hour clock, 1-minute picture duration (see
+    /// `settings::IdleSettings::default`).
+    #[test]
+    fn idle_settings_default_to_twenty_four_hour_and_one_minute() {
+        let player = headless_player();
+        let settings = player.idle_settings();
+        assert!(settings.twenty_four_hour);
+        assert_eq!(settings.picture_duration_secs, 60);
+    }
+
+    /// `set_idle_settings` must both take effect immediately (read back via
+    /// `idle_settings`) and survive a simulated restart -- the same
+    /// persistence contract `Queue::save`/`Queue::load` give the play queue,
+    /// now exercised through `Player` rather than `settings::SettingsStore`
+    /// directly.
+    #[test]
+    fn set_idle_settings_persists_across_a_simulated_restart() {
+        let dir = scratch_dir("idle-settings-persist");
+        let settings_path = dir.join("idle_settings.json");
+
+        let player = Player::with_browser_and_settings_path(
+            headless_mpv(),
+            "/nonexistent/castoff-test-browser",
+            settings_path.clone(),
+        )
+        .expect("create player");
+
+        let new_settings = IdleSettings {
+            twenty_four_hour: false,
+            picture_duration_secs: 300,
+        };
+        player.set_idle_settings(new_settings);
+        assert_eq!(player.idle_settings(), new_settings);
+
+        let reopened = Player::with_browser_and_settings_path(
+            headless_mpv(),
+            "/nonexistent/castoff-test-browser",
+            settings_path,
+        )
+        .expect("reopen player");
+        assert_eq!(
+            reopened.idle_settings(),
+            new_settings,
+            "a fresh Player must see what the previous one persisted"
+        );
+    }
+
+    /// `idle_screen.rs`'s wallpaper rotation must actually read the
+    /// *current* `picture_duration_secs` rather than a fixed interval:
+    /// setting it to 1 second must make a second tagged image rotate in well
+    /// within the default 60-second interval this replaces.
+    #[test]
+    fn idle_wallpaper_rotation_honors_a_configured_short_picture_duration() {
+        let player = headless_player();
+        player.set_idle_settings(IdleSettings {
+            twenty_four_hour: true,
+            picture_duration_secs: 1,
+        });
+        let images = player.image_store();
+        let first = images.store(MINIMAL_PNG, "image/png").expect("store first image");
+        let second = images
+            .store(MINIMAL_PNG, "image/png")
+            .expect("store second image");
+        assert!(images.set_wallpaper(&first.id, true), "first id must be found");
+        assert!(images.set_wallpaper(&second.id, true), "second id must be found");
+
+        wait_until(
+            &player.mpv,
+            |mpv| !mpv.get_property::<bool>("idle-active").unwrap_or(true),
+            "the first wallpaper rotation",
+        );
+        let first_path: String = player.mpv.get_property("path").unwrap_or_default();
+
+        wait_until(
+            &player.mpv,
+            |mpv| {
+                let path: String = mpv.get_property("path").unwrap_or_default();
+                !path.is_empty() && path != first_path
+            },
+            "a second wallpaper rotation within the configured 1-second duration",
         );
     }
 
@@ -5671,6 +6151,204 @@ mod tests {
         assert_eq!(state.current_index, None);
     }
 
+    fn image_play(player: &Player, bytes: &[u8]) -> (crate::images::StoredImage, PlayMessage) {
+        let stored = player
+            .image_store()
+            .store(bytes, "image/png")
+            .expect("store test image");
+        let url = player
+            .image_store()
+            .file_url_for(&stored.id)
+            .expect("file url for stored image");
+        let play = PlayMessage {
+            url: Some(url),
+            container: Some("image/png".to_string()),
+            ..Default::default()
+        };
+        (stored, play)
+    }
+
+    /// Deleting an image that is not referenced by the queue at all must
+    /// remove it from the store and leave the queue completely untouched --
+    /// the common case (most stored images are wallpapers or past uploads,
+    /// never queued).
+    #[test]
+    fn delete_image_not_in_the_queue_leaves_the_queue_untouched() {
+        let player = headless_player();
+        let clip = PlayMessage {
+            url: Some("av://lavfi:testsrc=size=64x64:rate=10:duration=30".to_string()),
+            ..Default::default()
+        };
+        player.play(&clip).expect("play a clip");
+        let (unrelated, _unqueued_play) = image_play(&player, MINIMAL_PNG);
+
+        assert!(
+            player.delete_image(&unrelated.id).expect("delete"),
+            "a known id must report true"
+        );
+
+        assert!(player.image_store().get(&unrelated.id).is_none());
+        let state = player.queue_state();
+        assert_eq!(state.items.len(), 1, "the unrelated clip must still be queued");
+        assert_eq!(state.current_index, Some(0));
+    }
+
+    /// Deleting an unknown id is a no-op that reports `false`, not an error.
+    #[test]
+    fn delete_image_on_an_unknown_id_reports_not_found() {
+        let player = headless_player();
+        assert!(!player.delete_image("does-not-exist").expect("delete"));
+    }
+
+    /// Deleting the image behind the queue's *currently playing* item must
+    /// remove that broken entry and advance to whatever is now next --
+    /// exactly like an ordinary end-of-file auto-advance -- rather than
+    /// leaving a queue entry pointing at a file that no longer exists.
+    #[test]
+    fn deleting_the_currently_playing_images_entry_advances_to_the_next_item() {
+        let player = headless_player();
+        let (stored, image) = image_play(&player, MINIMAL_PNG);
+        let clip = PlayMessage {
+            url: Some("av://lavfi:testsrc=size=64x64:rate=10:duration=30".to_string()),
+            ..Default::default()
+        };
+        player.play(&image).expect("queue and play the image");
+        // Wait for the loading overlay to fully clear, not just mpv's own
+        // `idle-active` property: `Player::is_idle`'s doc comment notes a
+        // load still has its spinner up (and so still counts as idle, open
+        // to being superseded rather than queued behind) for a window after
+        // `idle-active` already flips -- the second `play` below needs the
+        // image to have genuinely settled as current first.
+        wait_until_loading_cleared(&player, "the image's loading overlay to clear");
+        player.play(&clip).expect("second play enqueues");
+        assert_eq!(player.queue_state().current_index, Some(0));
+
+        assert!(player.delete_image(&stored.id).expect("delete the playing image"));
+
+        wait_until(
+            &player.mpv,
+            |mpv| mpv.get_property::<f64>("time-pos").unwrap_or(0.0) > 0.05,
+            "the next queued clip to start playing",
+        );
+        let state = player.queue_state();
+        assert_eq!(state.items.len(), 1, "the broken image entry must be gone");
+        assert_eq!(
+            state.current_index,
+            Some(0),
+            "the clip must have become the queue's current item"
+        );
+        assert_eq!(
+            player.idle_screen(),
+            None,
+            "deleting the playing image must not fall back to the idle clock when a next item exists"
+        );
+    }
+
+    /// Same as above, but with nothing queued after the deleted image: the
+    /// daemon must fall back to the idle clock, same as auto-advance
+    /// finding no next item.
+    #[test]
+    fn deleting_the_only_queued_image_while_playing_returns_to_the_idle_clock() {
+        let player = headless_player();
+        let (stored, image) = image_play(&player, MINIMAL_PNG);
+        player.play(&image).expect("queue and play the image");
+        wait_until(
+            &player.mpv,
+            |mpv| !mpv.get_property::<bool>("idle-active").unwrap_or(true),
+            "mpv to load the image",
+        );
+
+        assert!(player.delete_image(&stored.id).expect("delete the playing image"));
+
+        wait_until_idle_screen(
+            &player,
+            Some(IdleScreen::Clock),
+            "idle clock after deleting the only queued (and playing) image",
+        );
+        let state = player.queue_state();
+        assert!(state.items.is_empty(), "the broken image entry must be gone");
+        assert_eq!(state.current_index, None);
+    }
+
+    /// The same image queued more than once (e.g. shared twice) must have
+    /// every one of its queue entries removed in one `delete_image` call,
+    /// not just the first match.
+    #[test]
+    fn delete_image_removes_every_queue_entry_that_references_it_not_just_one() {
+        let player = headless_player();
+        let clip = PlayMessage {
+            url: Some("av://lavfi:testsrc=size=64x64:rate=10:duration=30".to_string()),
+            ..Default::default()
+        };
+        player.play(&clip).expect("play a clip so the image only enqueues");
+        wait_until(
+            &player.mpv,
+            |mpv| mpv.get_property::<f64>("time-pos").unwrap_or(0.0) > 0.05,
+            "the clip to start playing",
+        );
+        let (stored, image) = image_play(&player, MINIMAL_PNG);
+        player.play(&image).expect("queue the image once");
+        player.play(&image).expect("queue the same image a second time");
+        assert_eq!(player.queue_state().items.len(), 3);
+
+        assert!(player.delete_image(&stored.id).expect("delete"));
+
+        let state = player.queue_state();
+        assert_eq!(
+            state.items.len(),
+            1,
+            "both queued copies of the deleted image must be gone"
+        );
+        assert_eq!(state.current_index, Some(0), "the playing clip stays current");
+    }
+
+    /// `delete_all_images` (the Wallpapers screen's "delete all" action)
+    /// must remove every stored image and clean up every queue entry that
+    /// played one directly, while leaving an unrelated queued item (and
+    /// playback) alone.
+    #[test]
+    fn delete_all_images_removes_every_image_and_cleans_the_queue() {
+        let player = headless_player();
+        let (_first_id, first_image) = image_play(&player, MINIMAL_PNG);
+        player.play(&first_image).expect("queue and play the first image");
+        // See the same wait in
+        // `deleting_the_currently_playing_images_entry_advances_to_the_next_item`:
+        // the second `play` below must not race the image's overlay still
+        // settling, or it could supersede instead of merely enqueueing.
+        wait_until_loading_cleared(&player, "the first image's loading overlay to clear");
+        let clip = PlayMessage {
+            url: Some("av://lavfi:testsrc=size=64x64:rate=10:duration=30".to_string()),
+            ..Default::default()
+        };
+        player.play(&clip).expect("clip enqueues behind the image");
+        let (_second_id, second_image) = image_play(&player, MINIMAL_PNG);
+        player.play(&second_image).expect("second image enqueues");
+        assert_eq!(player.queue_state().items.len(), 3);
+
+        player.delete_all_images().expect("delete all images");
+
+        assert!(
+            player.image_store().list().is_empty(),
+            "every stored image must be gone"
+        );
+        let state = player.queue_state();
+        assert_eq!(
+            state.items.len(),
+            1,
+            "only the unrelated clip must remain queued"
+        );
+        wait_until(
+            &player.mpv,
+            |mpv| mpv.get_property::<f64>("time-pos").unwrap_or(0.0) > 0.05,
+            "the remaining clip to start playing",
+        );
+        assert_eq!(
+            player.idle_screen(),
+            None,
+            "the surviving clip must have taken over as current"
+        );
+    }
+
     /// A queued YouTube URL must eventually report a non-empty title,
     /// length and thumbnail in `QueueStateMessage`, resolved via
     /// `spawn_metadata_lookup` running a stub `yt-dlp` (`stub_ytdlp`) --
@@ -5926,6 +6604,54 @@ mod tests {
         // Immediately spin up a second real headless mpv core: this is the
         // shape that used to race the old leftover background thread.
         let _second = headless_player();
+    }
+
+    /// Regression test for two more untracked-background-thread hazards
+    /// found investigating the same class of SIGSEGV as the test above:
+    /// `IdleScreenController::show`'s ~1s idle-clock refresh thread and
+    /// `PlaybackOverlay::spawn_spinner`'s loading-spinner thread were each
+    /// spawned with their `JoinHandle` simply discarded, and each only
+    /// exited on its own *generation* changing (a later `show`/`hide`, or a
+    /// later `play`/`clear`/`reveal`) -- never on `Event::Shutdown`, and
+    /// never joined by the old test-only `Player::Drop`. A test that drops
+    /// `Player` immediately after `play()` (before either thread's
+    /// generation is naturally invalidated by anything else) left both
+    /// still genuinely alive and still due to wake on their own schedule and
+    /// call into `mpv` again. `headless_player()` already starts the idle
+    /// clock (so its refresh thread is always running by the time this
+    /// function's `player` exists), and the `play` below starts the
+    /// spinner; dropping `player` right after, with neither thread's
+    /// generation touched by anything since, is exactly the shape that used
+    /// to leave both racing a later real mpv core -- now
+    /// `IdleScreenController::shutdown_refresh_threads` and
+    /// `PlaybackOverlay::shutdown_spinner_threads` stop and join them before
+    /// `Player::Drop` tears down the core itself. Spinning up a second real
+    /// core straight afterward is what would have raced either leftover
+    /// thread.
+    #[test]
+    fn idle_clock_and_spinner_threads_never_leave_a_background_thread_racing_a_later_real_mpv_core(
+    ) {
+        // Repeated, not a single drop-then-recreate: the leftover thread has
+        // to actually wake and call into the old core's now-destroyed mpv
+        // handle during the brief window the next core is being built, so
+        // one iteration only wins this race sometimes. Looping (like
+        // `concurrent_plays_leave_mpv_on_the_last_submitted_load` above
+        // does for its own race) is what made this reliably reproduce the
+        // SIGSEGV before the fix.
+        for _ in 0..20 {
+            let player = headless_player();
+            let play = PlayMessage {
+                url: Some("av://lavfi:testsrc=size=64x64:rate=10:duration=30".to_string()),
+                ..Default::default()
+            };
+            player.play(&play).expect("play");
+            drop(player);
+        }
+
+        let second = headless_player();
+        second
+            .show_idle_screen(IdleScreen::Clock)
+            .expect("second core must still work");
     }
 
     /// The queue (its items and current position) must survive a daemon

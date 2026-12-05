@@ -1,12 +1,15 @@
 mod cdp;
 mod fcast;
+mod geocode;
 mod idle_screen;
 mod images;
 mod jellyfin;
 mod metadata;
 mod overlay;
+mod photo_metadata;
 mod player;
 mod queue;
+mod settings;
 mod upload;
 mod webpage;
 
@@ -22,11 +25,13 @@ use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
 
 use fcast::{
-    ImageWallpaperUpdateMessage, Opcode, PlayMessage, PlaybackErrorMessage, PlaybackState,
-    PlaybackUpdateMessage, QueueJumpToIndexMessage, QueueStateMessage, RemoteCommandMessage,
-    SeekMessage, SetImageWallpaperMessage, SetSpeedMessage, SetVolumeMessage, VersionMessage,
+    IdleSettingsUpdateMessage, ImageWallpaperUpdateMessage, Opcode, PlayMessage,
+    PlaybackErrorMessage, PlaybackState, PlaybackUpdateMessage, QueueJumpToIndexMessage,
+    QueueStateMessage, RemoteCommandMessage, SeekMessage, SetIdleSettingsMessage,
+    SetImageWallpaperMessage, SetSpeedMessage, SetVolumeMessage, VersionMessage,
 };
 use player::Player;
+use settings::IdleSettings;
 
 /// The write half of one FCast sender's socket, shared between the
 /// per-connection command reply path (`dispatch`) and that same connection's
@@ -104,7 +109,8 @@ async fn main() -> Result<()> {
     // Own background thread, independent of the FCast TCP server above (see
     // `upload.rs`'s doc comment for why images travel over their own HTTP
     // port rather than a chunked FCast frame extension).
-    upload::spawn(player.image_store(), image_port)?;
+    let deletion = Arc::clone(&player) as Arc<dyn player::ImageDeletion>;
+    upload::spawn(player.image_store(), deletion, image_port)?;
 
     let listener = TcpListener::bind(addr).await?;
     info!(%addr, "FCast control server listening");
@@ -364,6 +370,27 @@ async fn dispatch(writer: &SharedWriter, player: &Arc<Player>, frame: fcast::Fra
             fcast::write_message(&mut w.write, Opcode::ImageWallpaperUpdate, &reply).await?;
             Ok(())
         }
+        Opcode::RequestIdleSettings => {
+            debug!("received RequestIdleSettings");
+            send_idle_settings(writer, player).await
+        }
+        Opcode::SetIdleSettings => {
+            let msg: SetIdleSettingsMessage = serde_json::from_slice(&frame.body)?;
+            info!(
+                twenty_four_hour_clock = msg.twenty_four_hour_clock,
+                picture_duration_secs = msg.picture_duration_secs,
+                "received SetIdleSettings"
+            );
+            let p = Arc::clone(player);
+            tokio::task::spawn_blocking(move || {
+                p.set_idle_settings(IdleSettings {
+                    twenty_four_hour: msg.twenty_four_hour_clock,
+                    picture_duration_secs: msg.picture_duration_secs,
+                })
+            })
+            .await?;
+            send_idle_settings(writer, player).await
+        }
         Opcode::Version => {
             debug!("received Version");
             let reply = VersionMessage {
@@ -411,6 +438,19 @@ async fn send_queue_state(writer: &SharedWriter, player: &Arc<Player>) -> Result
     let player = Arc::clone(player);
     let state = tokio::task::spawn_blocking(move || player.queue_state()).await?;
     w.write_queue_state(&state).await?;
+    Ok(())
+}
+
+async fn send_idle_settings(writer: &SharedWriter, player: &Arc<Player>) -> Result<()> {
+    let player = Arc::clone(player);
+    let settings = tokio::task::spawn_blocking(move || player.idle_settings()).await?;
+    let reply = IdleSettingsUpdateMessage {
+        generation_time: player::now_millis(),
+        twenty_four_hour_clock: settings.twenty_four_hour,
+        picture_duration_secs: settings.picture_duration_secs,
+    };
+    let mut w = writer.lock().await;
+    fcast::write_message(&mut w.write, Opcode::IdleSettingsUpdate, &reply).await?;
     Ok(())
 }
 
@@ -845,6 +885,80 @@ mod tests {
         // command/frame correspondence.
         let state = read_queue_state_until(&mut client, None).await;
         assert!(state.items.is_empty(), "queue must be empty after ClearQueue");
+
+        client.shutdown().await.ok();
+    }
+
+    /// Reads frames until the next `IdleSettingsUpdate`, discarding any
+    /// `PlaybackUpdate`/`QueueState` frames along the way -- same idiom as
+    /// `read_update`/`read_queue_state`.
+    async fn read_idle_settings(client: &mut ClientStream) -> fcast::IdleSettingsUpdateMessage {
+        loop {
+            let frame = fcast::read_frame(client)
+                .await
+                .expect("read frame")
+                .expect("frame present, not EOF");
+            if frame.opcode == Opcode::PlaybackUpdate || frame.opcode == Opcode::QueueState {
+                continue;
+            }
+            assert_eq!(
+                frame.opcode,
+                Opcode::IdleSettingsUpdate,
+                "expected IdleSettingsUpdate"
+            );
+            return serde_json::from_slice(&frame.body).expect("decode IdleSettingsUpdate body");
+        }
+    }
+
+    /// End-to-end wire test for the idle-settings private extension (opcodes
+    /// 22-24): `RequestIdleSettings` replies with the documented defaults,
+    /// and a subsequent `SetIdleSettings` both replies with and durably
+    /// changes what a later `RequestIdleSettings` reports -- the exact
+    /// round trip the Android follow-up task (castoff-android-idle-settings-ui)
+    /// will drive.
+    #[tokio::test]
+    async fn idle_settings_get_and_set_round_trip_over_the_wire() {
+        let player = Arc::new(headless_player());
+        let addr = spawn_server(player).await;
+        let mut client = ClientStream::connect(addr).await.expect("connect");
+
+        fcast::write_empty(&mut client, Opcode::RequestIdleSettings)
+            .await
+            .expect("send RequestIdleSettings");
+        let defaults = read_idle_settings(&mut client).await;
+        assert!(
+            defaults.twenty_four_hour_clock,
+            "default clock format must be 24-hour"
+        );
+        assert_eq!(
+            defaults.picture_duration_secs, 60,
+            "default picture duration must be 1 minute"
+        );
+
+        let set = SetIdleSettingsMessage {
+            twenty_four_hour_clock: false,
+            picture_duration_secs: 600,
+        };
+        let body = serde_json::to_vec(&set).expect("encode SetIdleSettings");
+        fcast::write_frame(&mut client, Opcode::SetIdleSettings, &body)
+            .await
+            .expect("send SetIdleSettings");
+        let reply = read_idle_settings(&mut client).await;
+        assert!(!reply.twenty_four_hour_clock);
+        assert_eq!(reply.picture_duration_secs, 600);
+
+        fcast::write_empty(&mut client, Opcode::RequestIdleSettings)
+            .await
+            .expect("send RequestIdleSettings again");
+        let after_set = read_idle_settings(&mut client).await;
+        assert!(
+            !after_set.twenty_four_hour_clock,
+            "the changed clock format must stick"
+        );
+        assert_eq!(
+            after_set.picture_duration_secs, 600,
+            "the changed picture duration must stick"
+        );
 
         client.shutdown().await.ok();
     }

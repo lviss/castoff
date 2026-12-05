@@ -61,6 +61,12 @@ ureq = { version = "2", features = ["json", "native-certs"] }
 # human approving the on-screen code, which fits a thread-per-wait model, not
 # the async runtime `main.rs`'s FCast server uses for everything else.
 tungstenite = "0.24"
+# Reads a stored/uploaded photo's own embedded EXIF capture date
+# (`DateTimeOriginal`/`DateTimeDigitized`, see `daemon/src/photo_metadata.rs`)
+# for idle-screen wallpaper display -- never the file's filesystem
+# creation/modification time. Pure Rust, no unsafe; reads JPEG, TIFF, HEIF,
+# PNG and WebP containers directly.
+kamadak-exif = "0.6"
 
 [dev-dependencies]
 # Only used by `tests/webpage_display.rs`, which decodes the compositor's

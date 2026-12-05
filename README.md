@@ -101,7 +101,10 @@ Implemented opcodes (all of FCast v2's playback-control surface):
 | `QueueJumpToIndex` (19, private extension) | sender -> receiver | moves straight to an arbitrary queue index (`QueueJumpToIndexMessage`) and plays it; replies with `QueueState`. A no-op (still replies) for an out-of-range index |
 | `SetImageWallpaper` (20, private extension) | sender -> receiver | tags or untags a previously-uploaded image (by the id the upload endpoint returned) for idle-screen wallpaper rotation; replies with `ImageWallpaperUpdate` (see [Image uploads (private extension)](#image-uploads-private-extension)) |
 | `ImageWallpaperUpdate` (21, private extension) | receiver -> sender | confirms the wallpaper tag `SetImageWallpaper` just set |
-| `RemoteCommand` (22, private extension) | sender -> receiver | sends a directional/select command (`MoveUp`/`MoveDown`/`MoveLeft`/`MoveRight`/`Select`/`Back`) to whichever source currently accepts one -- today, a displayed Jellyfin page (see [How Jellyfin control works](#how-jellyfin-control-works)); replies with `PlaybackUpdate`. Errors if no such source is displayed |
+| `RequestIdleSettings` (22, private extension) | sender -> receiver | replies with `IdleSettingsUpdate` (see [Idle-screen settings (private extension)](#idle-screen-settings-private-extension)) |
+| `SetIdleSettings` (23, private extension) | sender -> receiver | sets the idle-screen clock format and picture-rotation duration (`SetIdleSettingsMessage`); replies with `IdleSettingsUpdate` |
+| `IdleSettingsUpdate` (24, private extension) | receiver -> sender | the current idle-screen settings; sent as the reply to either `RequestIdleSettings` or `SetIdleSettings` |
+| `RemoteCommand` (25, private extension) | sender -> receiver | sends a directional/select command (`MoveUp`/`MoveDown`/`MoveLeft`/`MoveRight`/`Select`/`Back`) to whichever source currently accepts one -- today, a displayed Jellyfin page (see [How Jellyfin control works](#how-jellyfin-control-works)); replies with `PlaybackUpdate`. Errors if no such source is displayed |
 
 Every connected sender keeps its FCast TCP connection open (`daemon/src/main.rs`'s
 `handle_connection` reads one persistent socket per sender, not a reconnect-per-command model),
@@ -212,6 +215,17 @@ and only the resulting id/URL crosses FCast, in an ordinary `Play`:
   (see below and [Queueing (private extension)](#queueing-private-extension)). The daemon never
   resizes, re-encodes or generates a thumbnail of its own: this serves back exactly the bytes that
   were uploaded, same as a browser fetching any other static image URL.
+- **Deleting stored images.** `DELETE /images/<id>` deletes one stored image -- the Wallpapers
+  screen's per-photo delete action -- replying `204` on success or `404` for an unknown id.
+  `DELETE /images` deletes every stored image (the screen's "delete all" action), always replying
+  `204`, including when nothing was stored. Either way, any play-queue entry that plays the deleted
+  image directly (an uploaded image queued as a playable item, see below) is removed too, so the
+  queue never holds an item pointing at a file that no longer exists; if the removed entry was the
+  queue's current item, the daemon reacts exactly like an ordinary end-of-file auto-advance --
+  playing whatever is now next, or returning to the idle clock if nothing is (see
+  [Queueing (private extension)](#queueing-private-extension) and `Player::delete_image`/
+  `delete_all_images` in [`daemon/src/player.rs`](daemon/src/player.rs)). Deleting an image tagged
+  for wallpaper rotation also untags it, since there is nothing left to rotate to.
 - **Storage.** Each uploaded image is written under an `images/` subdirectory next to the queue's
   own persistence file, using the same state-directory resolution as
   `queue::default_state_path`/`Queue::save` (`CASTOFF_STATE_DIR`, then systemd's
@@ -240,13 +254,63 @@ and only the resulting id/URL crosses FCast, in an ordinary `Play`:
 - **Idle-screen wallpaper rotation.** While idle (no active queue playback) and at least one image
   is tagged, the idle clock's existing redraw timer also rotates the on-screen background through
   the tagged images in random order (never immediately repeating the previous pick when more than
-  one is tagged), on a fixed one-minute cadence (`idle_screen::WALLPAPER_ROTATION_INTERVAL` -- one
-  named constant, so a future configurable-interval follow-up only needs to change it in one place;
-  not implemented now). The clock itself keeps drawing on top exactly as it does over the plain
-  black idle background -- rotating in a wallpaper never removes or replaces the clock. mpv's own
+  one is tagged), on a cadence controlled by the `pictureDurationSecs` idle setting -- see [Idle-screen
+  settings (private extension)](#idle-screen-settings-private-extension) -- rather than a fixed
+  interval. The clock itself keeps drawing on top exactly as it does over the plain black idle
+  background -- rotating in a wallpaper never removes or replaces the clock. mpv's own
   `idle-active` property goes false once a wallpaper image is loaded, but FCast clients still see
   `PlaybackUpdate.state = Idle`: this is the idle screen, not content anyone asked to play. See
   [`daemon/src/idle_screen.rs`](daemon/src/idle_screen.rs).
+- **Wallpaper photo capture date and location.** When a rotated-in wallpaper photo has a plausible
+  EXIF capture date (`DateTimeOriginal`, or `DateTimeDigitized` as the closest equivalent) -- never
+  the stored file's filesystem creation/modification time -- it is shown as a second, smaller line
+  under the clock (e.g. "June 8, 2024"), a Chromecast-ambient-screen look. A missing, unparseable,
+  or implausible value (a hardware-clock-reset placeholder like `1970:01:01`, an out-of-range
+  calendar field, or a future date) shows nothing extra rather than a fallback date. When the photo
+  also has GPS EXIF (`GPSLatitude`/`GPSLongitude`), that same line also carries the nearest big
+  city (e.g. "June 8, 2024 · Monterey, CA"), resolved fully offline against a vendored GeoNames
+  `cities15000` extract (no network lookup, no API key) -- see
+  [`daemon/src/geocode.rs`](daemon/src/geocode.rs). A missing GPS fix (including the common
+  `(0, 0)` "no fix" placeholder) or a nearest city implausibly far from the coordinates shows no
+  location, the same "show nothing rather than something misleading" contract the date half
+  already follows. See [`daemon/src/photo_metadata.rs`](daemon/src/photo_metadata.rs).
+
+### Idle-screen settings (private extension)
+
+Two idle-screen display settings are remotely get/settable, so the Android app (a separate,
+not-yet-built follow-up task) can change them without any new daemon-side work: the idle clock's
+display format, and how long each idle-screen picture is shown before
+[rotating to the next one](#image-uploads-private-extension). Three new opcodes beyond
+`SetImageWallpaper`/`ImageWallpaperUpdate`'s 20-21, following the same single-combined-message
+pattern:
+
+- **Getting the current settings.** `RequestIdleSettings` (opcode 22, no body) replies with
+  `IdleSettingsUpdate` (opcode 24):
+  ```json
+  {"generationTime": 1699999999999, "twentyFourHourClock": true, "pictureDurationSecs": 60}
+  ```
+- **Setting both settings.** `SetIdleSettings` (opcode 23) carries both fields at once -- there is
+  no way to change just one without resending the other's current value:
+  ```json
+  {"twentyFourHourClock": false, "pictureDurationSecs": 300}
+  ```
+  The daemon replies with the same `IdleSettingsUpdate` shape `RequestIdleSettings` does, confirming
+  what was just set. See [`daemon/src/fcast.rs`](daemon/src/fcast.rs) for the exact
+  `SetIdleSettingsMessage`/`IdleSettingsUpdateMessage` shapes.
+- **`twentyFourHourClock`.** `true` renders the idle clock in 24-hour time (`HH:MM`); `false`
+  renders 12-hour time with an `AM`/`PM` suffix. Defaults to `true` (24-hour) -- the clock's
+  original, pre-setting behavior was always 24-hour, so this default preserves that instead of
+  silently changing existing behavior.
+- **`pictureDurationSecs`.** How long, in seconds, each idle-screen picture is shown before the
+  rotation above advances to the next tagged image. Defaults to `60` (1 minute). The Android app's
+  own UI (the follow-up task) is expected to offer a fixed set of choices -- 10s, 30s, 1m, 5m, 10m,
+  30m -- but the daemon itself accepts any value, the same way `SetVolume`/`SetSpeed` accept any
+  number rather than enforcing a fixed set of levels.
+- **Persistence.** Both settings are written to `idle_settings.json`, next to the play queue's own
+  persistence file, using the same state-directory resolution and write-then-rename/
+  missing-file-loads-as-defaults pattern `queue.rs` uses for the play queue -- see
+  [`daemon/src/settings.rs`](daemon/src/settings.rs). A change takes effect immediately (the idle
+  screen's own ~1s redraw timer reads the current settings live) and survives a daemon restart.
 
 ### How YouTube playback works
 
@@ -689,7 +753,7 @@ folded in -- so a VM-only fix cannot accidentally land on one of the two command
 other. None of the VM-only settings apply to the appliance on real hardware.
 
 **What you should see.** A QEMU window, ~10-20 seconds of boot messages, then the appliance's
-**idle screen: a large white clock centred on a black screen**. That is the kiosk session (Cage
+**idle screen: a white clock in the bottom-right corner of a black screen**. That is the kiosk session (Cage
 running the daemon) up and drawing. It is not the desktop, and there is no menu, panel or
 cursor: the appliance is one fullscreen client, exactly as on the TV.
 
@@ -951,7 +1015,7 @@ Put the card in a Raspberry Pi 4B, connect it to power and Ethernet or Wi-Fi (pe
 and boot it -- an HDMI display is optional, useful only for the visual check below, never required
 for network join. What to look for:
 
-- **The appliance's idle screen**: a large white clock centred on a black screen, the same as the
+- **The appliance's idle screen**: a white clock in the bottom-right corner of a black screen, the same as the
   VM (see above) -- that's Cage running the daemon as its one fullscreen client.
 - **The box is reachable on the LAN.** It advertises itself over mDNS/avahi (`castoff-rpi4.local`)
   and listens for FCast on port 46899; from another machine on the same network:
@@ -1080,3 +1144,6 @@ can be layered on later without a rewrite.
   `services.cage` module.
 - [FCast](https://fcast.org/) / [futo-org/fcast](https://github.com/futo-org/fcast) -- the local
   control protocol this daemon implements a subset of.
+- City data (c) [GeoNames.org](https://www.geonames.org/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+  -- the `cities15000` extract vendored at [`daemon/assets/cities15000.tsv`](daemon/assets/cities15000.tsv)
+  for offline nearest-city lookup (see [`daemon/src/geocode.rs`](daemon/src/geocode.rs)).
