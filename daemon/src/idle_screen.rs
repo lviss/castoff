@@ -53,10 +53,11 @@ const CLOCK_FONT_SIZE: i64 = 178;
 const CLOCK_PADDING_X: i64 = 80;
 const CLOCK_PADDING_Y: i64 = 60;
 
-/// The wallpaper photo's capture-date label (see `photo_metadata.rs`), drawn
-/// as a second line below the clock when a wallpaper photo with valid EXIF
-/// capture-date metadata is showing -- a Chromecast-ambient-screen look.
-/// ~1/3 of the clock's own text size, per the captain's ask.
+/// The wallpaper photo's capture-date/location label (see
+/// `photo_metadata.rs`, `combine_wallpaper_label`), drawn as a second line
+/// below the clock when a wallpaper photo with valid EXIF capture-date and/
+/// or GPS metadata is showing -- a Chromecast-ambient-screen look. ~1/3 of
+/// the clock's own text size, per the captain's ask.
 const DATE_FONT_SIZE: i64 = CLOCK_FONT_SIZE / 3;
 const _: () = assert!(DATE_FONT_SIZE < CLOCK_FONT_SIZE);
 
@@ -113,7 +114,7 @@ impl IdleScreen {
                 draw_ass(mpv, OSD_OVERLAY_BG_ID, &bg)
                     .map_err(|e| anyhow::anyhow!("osd-overlay (background) failed: {e:?}"))?;
                 // No photo is showing behind the plain black backdrop, so
-                // there is never a capture-date label to draw here.
+                // there is never a capture-date/location label to draw here.
                 draw_ass(mpv, OSD_OVERLAY_FG_ID, &clock_fg_ass(alpha, twenty_four_hour, None))
                     .map_err(|e| anyhow::anyhow!("osd-overlay (foreground) failed: {e:?}"))
             }
@@ -121,14 +122,14 @@ impl IdleScreen {
     }
 
     /// Draw just the clock text (and, when `date_label` is `Some`, the
-    /// wallpaper photo's capture date below it), fully opaque, and clear the
-    /// background rect outright (`format="none"`, same as
-    /// `IdleScreenController::hide`) so whatever mpv is currently showing as
-    /// the video frame -- an idle-screen wallpaper image, see
+    /// wallpaper photo's capture date and/or location below it), fully
+    /// opaque, and clear the background rect outright (`format="none"`,
+    /// same as `IdleScreenController::hide`) so whatever mpv is currently
+    /// showing as the video frame -- an idle-screen wallpaper image, see
     /// `settings::IdleSettings::picture_duration_secs` -- shows through
     /// instead of being covered by the clock's own opaque backdrop. The
     /// clock itself is drawn exactly as `render` draws it otherwise; only
-    /// the backdrop (and the optional date line) differ.
+    /// the backdrop (and the optional date/location line) differ.
     fn render_over_wallpaper(
         self,
         mpv: &Mpv,
@@ -151,11 +152,13 @@ impl IdleScreen {
 /// `CLOCK_PADDING_Y` margin, at `CLOCK_FONT_SIZE`, shared by
 /// `IdleScreen::render` and `render_over_wallpaper` so the two backdrops
 /// (opaque black vs. a wallpaper image) draw an identical clock. When
-/// `date_label` is `Some`, it is appended as a second, smaller
+/// `date_label` is `Some` (the capture date, the location, or both combined
+/// by `combine_wallpaper_label`), it is appended as a second, smaller
 /// (`DATE_FONT_SIZE`) line below the clock via ASS's `\N` line break -- still
 /// one `osd-overlay` event, so `\an3\pos` anchors the bottom-right corner of
-/// the whole two-line block (i.e. the date line's corner), which is what
-/// pushes the clock line up to make room rather than overlapping it.
+/// the whole two-line block (i.e. the date/location line's corner), which is
+/// what pushes the clock line up to make room, and right-aligns that line
+/// with the clock above it, rather than overlapping or drifting from it.
 fn clock_fg_ass(alpha: u8, twenty_four_hour: bool, date_label: Option<&str>) -> String {
     let text = local_time_display(twenty_four_hour);
     let x = CANVAS_WIDTH - CLOCK_PADDING_X;
@@ -223,11 +226,12 @@ struct State {
     /// `show`, so idling picks a first wallpaper promptly rather than waiting
     /// a full interval.
     last_wallpaper_change: Option<Instant>,
-    /// The current wallpaper image's capture-date label (see
-    /// `photo_metadata::capture_date_label`), computed once per rotation in
+    /// The current wallpaper image's capture-date and/or location label
+    /// (see `combine_wallpaper_label`), computed once per rotation in
     /// `maybe_rotate_wallpaper` rather than on every ~1s redraw tick. `None`
-    /// when the image has no plausible EXIF capture date to show.
-    wallpaper_date_label: Option<String>,
+    /// when the image has neither a plausible EXIF capture date nor a
+    /// resolvable GPS location to show.
+    wallpaper_detail_label: Option<String>,
 }
 
 /// Owns idle-screen state for one `Player`: which screen (if any) is
@@ -322,14 +326,15 @@ impl IdleScreenController {
         self.state.lock().unwrap().current
     }
 
-    /// The current wallpaper image's capture-date label (see
-    /// `photo_metadata::capture_date_label`), or `None` while no wallpaper
-    /// photo is showing or it had no plausible EXIF capture date. Not read
-    /// by the daemon itself; exists so tests can observe this without
-    /// rendered pixels (mpv's OSD has no overlay-content read-back).
+    /// The current wallpaper image's combined capture-date/location label
+    /// (see `combine_wallpaper_label`), or `None` while no wallpaper photo
+    /// is showing or it had neither a plausible EXIF capture date nor a
+    /// resolvable GPS location. Not read by the daemon itself; exists so
+    /// tests can observe this without rendered pixels (mpv's OSD has no
+    /// overlay-content read-back).
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn wallpaper_date_label(&self) -> Option<String> {
-        self.state.lock().unwrap().wallpaper_date_label.clone()
+    pub(crate) fn wallpaper_detail_label(&self) -> Option<String> {
+        self.state.lock().unwrap().wallpaper_detail_label.clone()
     }
 
     /// Render `screen` at a fraction of full opacity without changing which
@@ -354,7 +359,7 @@ impl IdleScreenController {
             // rotation interval (see `State::last_wallpaper_change`).
             state.wallpaper_active = false;
             state.last_wallpaper_change = None;
-            state.wallpaper_date_label = None;
+            state.wallpaper_detail_label = None;
             state.generation
         };
 
@@ -393,12 +398,12 @@ impl IdleScreenController {
                 // drops and re-takes the state lock around the `operation`
                 // lock/`loadfile`: a real `Play`/`Stop` could have taken over
                 // in that window, and this redraw must not land on top of it.
-                let (still_current, on_wallpaper, date_label) = {
+                let (still_current, on_wallpaper, detail_label) = {
                     let state = state.lock().unwrap();
                     (
                         state.generation == generation && state.current == Some(screen),
                         state.wallpaper_active,
-                        state.wallpaper_date_label.clone(),
+                        state.wallpaper_detail_label.clone(),
                     )
                 };
                 if !still_current {
@@ -406,7 +411,7 @@ impl IdleScreenController {
                 }
                 let twenty_four_hour = settings.get().twenty_four_hour;
                 let _ = if on_wallpaper {
-                    screen.render_over_wallpaper(&mpv, twenty_four_hour, date_label.as_deref())
+                    screen.render_over_wallpaper(&mpv, twenty_four_hour, detail_label.as_deref())
                 } else {
                     screen.render(&mpv, 255, twenty_four_hour)
                 };
@@ -564,17 +569,59 @@ fn maybe_rotate_wallpaper(
         return;
     }
     // Read once per rotation (not on every ~1s redraw tick) -- see
-    // `State::wallpaper_date_label`.
+    // `State::wallpaper_detail_label`.
     let date_label = crate::photo_metadata::capture_date_label(&path);
+    let location_label = crate::photo_metadata::location_label(&path);
     let mut state = state.lock().unwrap();
     state.wallpaper_active = true;
     state.last_wallpaper_change = Some(Instant::now());
-    state.wallpaper_date_label = date_label;
+    state.wallpaper_detail_label = combine_wallpaper_label(date_label, location_label);
+}
+
+/// Combines a wallpaper photo's capture-date and location labels into the
+/// single line `render_over_wallpaper`'s `\an3`-anchored ASS block draws
+/// under the clock (see `State::wallpaper_detail_label`) -- this is what
+/// gets the date and location onto the same right-aligned line "for free,"
+/// with no change needed to `clock_fg_ass`'s rendering or anchor. `"{date} ·
+/// {location}"` when both are present; whichever one exists when only one
+/// is; `None` when neither is.
+fn combine_wallpaper_label(date: Option<String>, location: Option<String>) -> Option<String> {
+    match (date, location) {
+        (Some(date), Some(location)) => Some(format!("{date} · {location}")),
+        (Some(date), None) => Some(date),
+        (None, Some(location)) => Some(location),
+        (None, None) => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combine_wallpaper_label_joins_both_with_a_middot_when_present() {
+        assert_eq!(
+            combine_wallpaper_label(Some("June 8, 2024".to_string()), Some("Monterey, CA".to_string())),
+            Some("June 8, 2024 · Monterey, CA".to_string())
+        );
+    }
+
+    #[test]
+    fn combine_wallpaper_label_falls_back_to_whichever_one_is_present() {
+        assert_eq!(
+            combine_wallpaper_label(Some("June 8, 2024".to_string()), None),
+            Some("June 8, 2024".to_string())
+        );
+        assert_eq!(
+            combine_wallpaper_label(None, Some("Monterey, CA".to_string())),
+            Some("Monterey, CA".to_string())
+        );
+    }
+
+    #[test]
+    fn combine_wallpaper_label_is_none_when_neither_is_present() {
+        assert_eq!(combine_wallpaper_label(None, None), None);
+    }
 
     /// Without a date label, the clock is drawn as a single ASS line -- no
     /// `\N` line break and no second, smaller `\fs` override.

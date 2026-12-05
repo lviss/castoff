@@ -827,13 +827,14 @@ impl Player {
         self.idle.current()
     }
 
-    /// The currently-rotated idle-screen wallpaper's capture-date label (see
-    /// `idle_screen::IdleScreenController::wallpaper_date_label`), or `None`
-    /// while no wallpaper photo is showing or it had no plausible EXIF
-    /// capture date.
+    /// The currently-rotated idle-screen wallpaper's combined capture-date/
+    /// location label (see
+    /// `idle_screen::IdleScreenController::wallpaper_detail_label`), or
+    /// `None` while no wallpaper photo is showing or it had neither a
+    /// plausible EXIF capture date nor a resolvable GPS location.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn wallpaper_date_label(&self) -> Option<String> {
-        self.idle.wallpaper_date_label()
+    pub fn wallpaper_detail_label(&self) -> Option<String> {
+        self.idle.wallpaper_detail_label()
     }
 
     /// Whether a web page is currently displayed by the browser engine.
@@ -2532,6 +2533,34 @@ mod tests {
         png
     }
 
+    /// `MINIMAL_PNG` with a real GPS EXIF fix embedded the same way
+    /// `minimal_png_with_exif_date` embeds a capture date, but via
+    /// `photo_metadata::build_tiff_with_gps_field` -- exercises the
+    /// end-to-end wallpaper-rotation path for the location label the same
+    /// way that sibling fixture exercises it for the date label.
+    fn minimal_png_with_exif_gps(
+        lat_dms: [(u32, u32); 3],
+        lat_ref: u8,
+        lon_dms: [(u32, u32); 3],
+        lon_ref: u8,
+    ) -> Vec<u8> {
+        let exif_tiff =
+            crate::photo_metadata::build_tiff_with_gps_field(lat_dms, lat_ref, lon_dms, lon_ref);
+        let mut type_and_data = Vec::with_capacity(4 + exif_tiff.len());
+        type_and_data.extend_from_slice(b"eXIf");
+        type_and_data.extend_from_slice(&exif_tiff);
+        let mut chunk = Vec::with_capacity(4 + type_and_data.len() + 4);
+        chunk.extend_from_slice(&(exif_tiff.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(&type_and_data);
+        chunk.extend_from_slice(&crc32(&type_and_data).to_be_bytes());
+
+        const IHDR_END: usize = 33; // PNG signature (8) + IHDR chunk (25).
+        let mut png = MINIMAL_PNG[..IHDR_END].to_vec();
+        png.extend_from_slice(&chunk);
+        png.extend_from_slice(&MINIMAL_PNG[IHDR_END..]);
+        png
+    }
+
     /// A loopback HTTP server that serves `body` with a `Content-Length`, like
     /// a plain media file host. Returns the port it is listening on.
     fn serve_media(body: Vec<u8>) -> u16 {
@@ -3909,9 +3938,9 @@ mod tests {
             "the idle clock stays the current idle screen while a wallpaper rotates behind it"
         );
         assert_eq!(
-            player.wallpaper_date_label(),
+            player.wallpaper_detail_label(),
             None,
-            "a wallpaper image with no EXIF capture-date metadata must show no date label"
+            "a wallpaper image with no EXIF capture-date/GPS metadata must show no detail label"
         );
     }
 
@@ -3934,9 +3963,54 @@ mod tests {
         );
 
         assert_eq!(
-            player.wallpaper_date_label(),
+            player.wallpaper_detail_label(),
             Some("June 8, 2024".to_string()),
             "the photo's own EXIF DateTimeOriginal must be surfaced, not a file timestamp"
+        );
+    }
+
+    /// A wallpaper photo that carries a plausible GPS EXIF fix must have its
+    /// nearest big city surfaced for idle-screen display under the clock --
+    /// the end-to-end sibling of the capture-date test above, for the new
+    /// location half (`geocode::nearest_city`, offline, no network/API key).
+    /// The fixture's coordinates are Monterey, CA's own (from the vendored
+    /// `cities15000` dataset), so this must resolve back to itself flatly.
+    #[test]
+    fn idle_wallpaper_rotation_surfaces_the_photos_gps_location() {
+        let player = headless_player();
+        let images = player.image_store();
+        let png = minimal_png_with_exif_gps(
+            [(36, 1), (36, 1), (864, 1000)],
+            b'N',
+            [(121, 1), (53, 1), (40848, 1000)],
+            b'W',
+        );
+        let stored = images.store(&png, "image/png").expect("store test image");
+        assert!(images.set_wallpaper(&stored.id, true), "id must be found");
+
+        // `loadfile` only queues mpv's load, and `idle-active` can flip to
+        // `false` (mpv itself starting to decode) before this thread's own
+        // synchronous `location_label`/`geocode::nearest_city` computation
+        // -- a linear scan over the full vendored dataset, unlike the date
+        // label's cheap string formatting -- has actually landed under
+        // `maybe_rotate_wallpaper`'s state lock, especially under the CPU
+        // contention of other tests' real mpv cores running concurrently.
+        // Poll the label itself rather than `idle-active` as a readiness
+        // proxy for it.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut label = None;
+        while Instant::now() < deadline {
+            label = player.wallpaper_detail_label();
+            if label.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        assert_eq!(
+            label,
+            Some("Monterey, CA".to_string()),
+            "the photo's own EXIF GPS fix must resolve to the nearest big city, not be ignored"
         );
     }
 

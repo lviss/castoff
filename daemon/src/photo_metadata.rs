@@ -1,8 +1,10 @@
 //! Reading a photo's own embedded capture date (EXIF `DateTimeOriginal`, or
-//! `DateTimeDigitized` as the closest equivalent) for idle-screen display --
-//! see `idle_screen.rs`'s wallpaper date label. Deliberately never the
-//! file's filesystem creation/modification time: that reflects when the
-//! daemon stored the upload, not when the photo was taken.
+//! `DateTimeDigitized` as the closest equivalent) and GPS location for
+//! idle-screen display -- see `idle_screen.rs`'s wallpaper detail label. The
+//! date is deliberately never the file's filesystem creation/modification
+//! time: that reflects when the daemon stored the upload, not when the
+//! photo was taken. The location is resolved offline via `geocode.rs`; see
+//! `location_label`.
 
 use std::path::Path;
 
@@ -108,6 +110,75 @@ fn format_date(dt: &exif::DateTime) -> String {
     format!("{month} {}, {}", dt.day, dt.year)
 }
 
+/// A human-readable "nearest big city" label for the photo at `path` (e.g.
+/// "Monterey, CA", "near Paris, FR"), derived from its own embedded GPS EXIF
+/// (`GPSLatitude`/`GPSLongitude`, under the same `In::PRIMARY` context
+/// `capture_date_label` already queries) and resolved fully offline (see
+/// `geocode::nearest_city`) -- no network lookup, no API key. `None` if the
+/// file has no such metadata, the fields fail to parse, the coordinates are
+/// the common `(0, 0)` "no GPS fix" placeholder some cameras/phones write
+/// rather than omitting the tag outright, or the nearest big city is
+/// implausibly far from the coordinates -- the caller must show nothing in
+/// any of those cases, not a fallback location, the same contract
+/// `capture_date_label` already documents for a missing/implausible date.
+pub(crate) fn location_label(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = std::io::BufReader::new(file);
+    let exif = exif::Reader::new().read_from_container(&mut reader).ok()?;
+    let lat = gps_coordinate(&exif, Tag::GPSLatitude, Tag::GPSLatitudeRef, b'S')?;
+    let lon = gps_coordinate(&exif, Tag::GPSLongitude, Tag::GPSLongitudeRef, b'W')?;
+    if !is_plausible_coordinate(lat, lon) || (lat == 0.0 && lon == 0.0) {
+        return None;
+    }
+    crate::geocode::nearest_city(lat, lon)
+}
+
+/// Reads one signed GPS coordinate (latitude or longitude) from `exif`:
+/// `value_tag`'s three-entry degrees/minutes/seconds `Rational` triple
+/// (`GPSLatitude`/`GPSLongitude`'s value shape), negated when `ref_tag`'s
+/// single ASCII byte equals `negative_ref` ('S' for latitude, 'W' for
+/// longitude).
+fn gps_coordinate(
+    exif: &exif::Exif,
+    value_tag: Tag,
+    ref_tag: Tag,
+    negative_ref: u8,
+) -> Option<f64> {
+    let Value::Rational(ref dms) = exif.get_field(value_tag, In::PRIMARY)?.value else {
+        return None;
+    };
+    let [d, m, s] = dms.as_slice() else { return None };
+
+    let Value::Ascii(ref refs) = exif.get_field(ref_tag, In::PRIMARY)?.value else {
+        return None;
+    };
+    let is_negative = refs.first()?.first().copied() == Some(negative_ref);
+
+    Some(dms_to_signed_degrees(d.to_f64(), m.to_f64(), s.to_f64(), is_negative))
+}
+
+/// Converts a degrees/minutes/seconds magnitude to a signed decimal-degree
+/// value, negated when `is_negative` (`GPSLatitudeRef == 'S'` or
+/// `GPSLongitudeRef == 'W'`) -- not provided by the `exif` crate as a single
+/// float.
+fn dms_to_signed_degrees(degrees: f64, minutes: f64, seconds: f64, is_negative: bool) -> f64 {
+    let magnitude = degrees + minutes / 60.0 + seconds / 3600.0;
+    if is_negative {
+        -magnitude
+    } else {
+        magnitude
+    }
+}
+
+/// Whether `(lat, lon)` is a real-world coordinate rather than a garbage/
+/// corrupt value -- `exif::Rational`'s own fields are plain `u32`s with no
+/// range validation, so a malformed file could otherwise produce a
+/// out-of-range or non-finite result that `geocode::nearest_city` was never
+/// designed to receive.
+fn is_plausible_coordinate(lat: f64, lon: f64) -> bool {
+    lat.is_finite() && lon.is_finite() && (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)
+}
+
 /// `DateTimeOriginal`'s tag number, exposed for tests elsewhere (see
 /// `build_tiff_with_date_field`) that need to build a fixture carrying it.
 #[cfg(test)]
@@ -158,6 +229,85 @@ pub(crate) fn build_tiff_with_date_field(tag: u16, date: &[u8; 19]) -> Vec<u8> {
     assert_eq!(buf.len() as u32, string_offset, "Exif IFD layout drifted");
 
     buf.extend_from_slice(&value);
+    buf
+}
+
+/// Builds a minimal little-endian TIFF file whose IFD0 holds a single
+/// `GPSInfoIFDPointer` (tag `0x8825`) entry pointing to a GPS sub-IFD with
+/// `GPSLatitudeRef`/`GPSLatitude`/`GPSLongitudeRef`/`GPSLongitude` --
+/// mirrors `build_tiff_with_date_field`'s byte-level construction, with the
+/// GPS sub-IFD taking the Exif sub-IFD's place (both live directly off
+/// IFD0, at the same nesting depth -- see `gps_coordinate`'s doc comment on
+/// how `kamadak-exif` flattens GPS fields into `In::PRIMARY` regardless).
+/// `lat_dms`/`lon_dms` are each a degrees/minutes/seconds triple of
+/// `(numerator, denominator)` rational pairs; `lat_ref`/`lon_ref` are the
+/// single ASCII reference bytes (`b'N'`/`b'S'`, `b'E'`/`b'W'`).
+#[cfg(test)]
+pub(crate) fn build_tiff_with_gps_field(
+    lat_dms: [(u32, u32); 3],
+    lat_ref: u8,
+    lon_dms: [(u32, u32); 3],
+    lon_ref: u8,
+) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"II");
+    buf.extend_from_slice(&42u16.to_le_bytes());
+    buf.extend_from_slice(&8u32.to_le_bytes());
+
+    // IFD0 at offset 8: one entry, the pointer to the GPS sub-IFD.
+    let gps_ifd_offset: u32 = 26;
+    buf.extend_from_slice(&1u16.to_le_bytes()); // entry count.
+    buf.extend_from_slice(&0x8825u16.to_le_bytes()); // tag: GPSInfoIFDPointer.
+    buf.extend_from_slice(&4u16.to_le_bytes()); // type: LONG.
+    buf.extend_from_slice(&1u32.to_le_bytes()); // count.
+    buf.extend_from_slice(&gps_ifd_offset.to_le_bytes()); // value: offset.
+    buf.extend_from_slice(&0u32.to_le_bytes()); // no next IFD.
+    assert_eq!(buf.len() as u32, gps_ifd_offset, "IFD0 layout drifted");
+
+    // GPS IFD at `gps_ifd_offset`: GPSLatitudeRef, GPSLatitude,
+    // GPSLongitudeRef, GPSLongitude, in ascending tag order. The two ASCII
+    // ref fields are 2 bytes each (char + NUL) -- at or under the TIFF
+    // inline-value threshold of 4 bytes, so (per `kamadak-exif`'s own
+    // `parse_ifd_entry`: `vallen <= 4` reads straight from the entry's own
+    // value slot rather than dereferencing it as an offset) their value
+    // bytes live directly in the entry, not in the out-of-line data area
+    // the two RATIONAL fields (24 bytes each, always out-of-line) still
+    // need.
+    let entry_count: u32 = 4;
+    let data_offset = gps_ifd_offset + 2 + 12 * entry_count + 4;
+    let lat_offset = data_offset;
+    let lon_offset = lat_offset + 24; // 3 rationals * 8 bytes each.
+
+    buf.extend_from_slice(&(entry_count as u16).to_le_bytes());
+    buf.extend_from_slice(&0x1u16.to_le_bytes()); // tag: GPSLatitudeRef.
+    buf.extend_from_slice(&2u16.to_le_bytes()); // type: ASCII.
+    buf.extend_from_slice(&2u32.to_le_bytes()); // count ('N'/'S' + NUL).
+    buf.extend_from_slice(&[lat_ref, 0, 0, 0]); // value: inline.
+    buf.extend_from_slice(&0x2u16.to_le_bytes()); // tag: GPSLatitude.
+    buf.extend_from_slice(&5u16.to_le_bytes()); // type: RATIONAL.
+    buf.extend_from_slice(&3u32.to_le_bytes()); // count: deg, min, sec.
+    buf.extend_from_slice(&lat_offset.to_le_bytes()); // value: offset.
+    buf.extend_from_slice(&0x3u16.to_le_bytes()); // tag: GPSLongitudeRef.
+    buf.extend_from_slice(&2u16.to_le_bytes());
+    buf.extend_from_slice(&2u32.to_le_bytes()); // count ('E'/'W' + NUL).
+    buf.extend_from_slice(&[lon_ref, 0, 0, 0]); // value: inline.
+    buf.extend_from_slice(&0x4u16.to_le_bytes()); // tag: GPSLongitude.
+    buf.extend_from_slice(&5u16.to_le_bytes());
+    buf.extend_from_slice(&3u32.to_le_bytes());
+    buf.extend_from_slice(&lon_offset.to_le_bytes()); // value: offset.
+    buf.extend_from_slice(&0u32.to_le_bytes()); // no next IFD.
+    assert_eq!(buf.len() as u32, data_offset, "GPS IFD layout drifted");
+
+    for (num, denom) in lat_dms {
+        buf.extend_from_slice(&num.to_le_bytes());
+        buf.extend_from_slice(&denom.to_le_bytes());
+    }
+    for (num, denom) in lon_dms {
+        buf.extend_from_slice(&num.to_le_bytes());
+        buf.extend_from_slice(&denom.to_le_bytes());
+    }
+    assert_eq!(buf.len() as u32, lon_offset + 24, "GPS data layout drifted");
+
     buf
 }
 
@@ -275,5 +425,80 @@ mod tests {
     fn capture_date_label_is_none_for_a_missing_file() {
         let path = std::env::temp_dir().join("castoff-photo-metadata-test-does-not-exist.tiff");
         assert_eq!(capture_date_label(&path), None);
+    }
+
+    #[test]
+    fn dms_to_signed_degrees_converts_and_applies_the_sign() {
+        assert_eq!(dms_to_signed_degrees(36.0, 30.0, 0.0, false), 36.5);
+        assert_eq!(dms_to_signed_degrees(121.0, 30.0, 0.0, true), -121.5);
+        assert_eq!(dms_to_signed_degrees(0.0, 0.0, 0.0, true), 0.0, "-0.0 is still 0.0");
+    }
+
+    #[test]
+    fn location_label_reads_valid_gps_coordinates_and_resolves_a_city() {
+        let bytes = build_tiff_with_gps_field(
+            [(36, 1), (30, 1), (0, 1)],
+            b'N',
+            [(121, 1), (30, 1), (0, 1)],
+            b'W',
+        );
+        let path = write_temp_tiff("gps-valid", &bytes);
+
+        let expected = crate::geocode::nearest_city(36.5, -121.5);
+        assert!(expected.is_some(), "test coordinate must resolve to a real city");
+        assert_eq!(location_label(&path), expected);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `GPSLatitudeRef == 'S'`/`GPSLongitudeRef == 'E'` must negate latitude
+    /// and leave longitude positive respectively -- the opposite sign
+    /// mapping from the 'N'/'W' case above, so a bug that always negates (or
+    /// never negates) can't pass both tests.
+    #[test]
+    fn location_label_applies_negative_sign_for_south_and_east_refs() {
+        let bytes = build_tiff_with_gps_field(
+            [(33, 1), (30, 1), (0, 1)],
+            b'S',
+            [(151, 1), (0, 1), (0, 1)],
+            b'E',
+        );
+        let path = write_temp_tiff("gps-south-east", &bytes);
+
+        let expected = crate::geocode::nearest_city(-33.5, 151.0);
+        assert!(expected.is_some(), "test coordinate must resolve to a real city");
+        assert_eq!(location_label(&path), expected);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn location_label_is_none_for_a_zero_zero_placeholder() {
+        let bytes = build_tiff_with_gps_field(
+            [(0, 1), (0, 1), (0, 1)],
+            b'N',
+            [(0, 1), (0, 1), (0, 1)],
+            b'E',
+        );
+        let path = write_temp_tiff("gps-zero-zero", &bytes);
+
+        assert_eq!(location_label(&path), None);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn location_label_is_none_when_the_file_has_no_exif_data_at_all() {
+        let path = write_temp_tiff("gps-no-exif", b"not a real image file");
+
+        assert_eq!(location_label(&path), None);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn location_label_is_none_for_a_missing_file() {
+        let path = std::env::temp_dir().join("castoff-photo-metadata-test-gps-does-not-exist.tiff");
+        assert_eq!(location_label(&path), None);
     }
 }
