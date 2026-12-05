@@ -157,9 +157,9 @@ fn handle_delete_image(deletion: &dyn ImageDeletion, request: tiny_http::Request
 }
 
 /// `DELETE /images`: delete every stored image (the Wallpapers screen's
-/// "delete all" action), with the same queue cleanup as the per-id route
-/// above for each one (see `Player::delete_all_images`). Always `204`,
-/// including when nothing was stored.
+/// "delete all" action), cleaning up the queue in one batched step rather
+/// than once per image (see `Player::delete_all_images`'s own doc comment
+/// for why). Always `204`, including when nothing was stored.
 fn handle_delete_all(deletion: &dyn ImageDeletion, request: tiny_http::Request) {
     match deletion.delete_all_images() {
         Ok(()) => respond(request, Response::empty(204)),

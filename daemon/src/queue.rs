@@ -177,8 +177,8 @@ impl Queue {
     }
 
     /// The current item's `PlayMessage`, if any -- read by `player.rs`'s
-    /// `remove_queue_entries_for_url` after `remove_matching` to find what
-    /// (if anything) has taken a removed current item's place.
+    /// `remove_queue_entries_matching_locked` after `remove_matching` to
+    /// find what (if anything) has taken a removed current item's place.
     pub fn current_item(&self) -> Option<&PlayMessage> {
         self.position
             .and_then(|i| self.items.get(i))
