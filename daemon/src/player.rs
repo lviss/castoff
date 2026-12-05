@@ -1193,13 +1193,12 @@ impl ImageDeletion for Player {
 /// `IdleScreenController` and `PlaybackOverlay` each hold) is gone -- which
 /// is still exactly what this impl does, for only those two client-held
 /// fields now rather than the untracked refresh/spinner threads too (below).
-/// This remains a known-incomplete fix for the underlying SIGSEGV: see
-/// AGENTS.md's own entry on it for the full investigation, including two
-/// *other* real, confirmed concurrency hazards this session found and fixed
-/// here (the refresh/spinner threads) and why a direct `mpv_terminate_destroy`
-/// call -- which looked like the documented way to close the remaining gap --
-/// was tried and reverted after it both deadlocked in one ordering and still
-/// failed to eliminate the crash in the other.
+/// The refresh/spinner thread joins here are real, independently-worth-fixing
+/// concurrency hazards, but neither was the underlying SIGSEGV's root cause:
+/// that was a `libmpv2` `create_client` use-after-free, fixed at its two call
+/// sites in `spawn_async_event_watcher`/`spawn_lifecycle_watcher`. See
+/// AGENTS.md's entry on this bug for the full investigation and the valgrind
+/// evidence that settled it.
 #[cfg(test)]
 impl Drop for Player {
     fn drop(&mut self) {
@@ -1715,9 +1714,10 @@ fn spawn_async_event_watcher(
 ) -> Result<std::thread::JoinHandle<()>> {
     // `None`, not `Some("castoff-event-watcher")`: libmpv2 6.0.0's
     // `create_client` passes `CString::new(name)?.as_ptr()` straight into the
-    // FFI call -- the `CString` is a temporary, dropped (freed) at the end of
-    // that statement, before `mpv_create_client` ever reads through the
-    // pointer it was just handed. Confirmed via `valgrind` memcheck as a real
+    // FFI call -- the `CString` is a temporary in the `if` body's tail
+    // expression, freed at the end of that `if` body, before
+    // `mpv_create_client` is entered and ever reads through the pointer it
+    // was just handed. Confirmed via `valgrind` memcheck as a real
     // use-after-free inside mpv's own `mp_new_client` (an `strlen` on already
     // -freed memory), not a hypothetical: this is the actual root cause of
     // this project's long-standing intermittent SIGSEGV (see AGENTS.md) --
@@ -2081,10 +2081,11 @@ pub(crate) fn now_millis() -> u64 {
 /// `unpark` (rather than wait out) every thread they have ever spawned, then
 /// join all of them, called from `Player::Drop` before it sends `quit`. See
 /// `idle_clock_and_spinner_threads_never_leave_a_background_thread_racing_a_later_real_mpv_core`.
-/// **Fixing both of these did not eliminate the crash** -- see AGENTS.md's
-/// own entry on this for the fuller, still-open investigation; do not treat
-/// a future occurrence as explained by (1)-(5) without confirming the
-/// current backtrace actually matches one of them.
+/// **Fixing (4)/(5) (and (1)-(3)) did not eliminate the crash.** The actual
+/// root cause was a `libmpv2` `create_client` use-after-free, found and fixed
+/// separately (see AGENTS.md's entry on this bug for the valgrind evidence);
+/// do not treat a future occurrence as explained by (1)-(5) without
+/// confirming the current backtrace actually matches one of them.
 #[cfg(test)]
 pub(crate) fn headless_mpv() -> Arc<Mpv> {
     Arc::new(

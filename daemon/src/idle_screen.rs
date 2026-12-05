@@ -411,7 +411,9 @@ impl IdleScreenController {
                     screen.render(&mpv, 255, twenty_four_hour)
                 };
             });
-            self.refresh_threads.lock().unwrap().push(handle);
+            let mut threads = self.refresh_threads.lock().unwrap();
+            threads.retain(|h| !h.is_finished());
+            threads.push(handle);
         }
         if let Some(cb) = &self.on_change {
             cb(self);

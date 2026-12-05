@@ -283,7 +283,9 @@ impl PlaybackOverlay {
                 let _ = draw_spinner(&mpv, angle);
             }
         });
-        self.spinner_threads.lock().unwrap().push(handle);
+        let mut threads = self.spinner_threads.lock().unwrap();
+        threads.retain(|h| !h.is_finished());
+        threads.push(handle);
         Ok(())
     }
 

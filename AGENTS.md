@@ -34,9 +34,10 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   watcher threads -- see `player.rs`'s `headless_mpv` doc comment for all of the above). **None of
   those six fixes was the actual root cause.** It was `libmpv2` 6.0.0's own `create_client`: `let
   mpv_handle = ... mpv_create_client(self.ctx.as_ptr(), CString::new(name)?.as_ptr(), ...)` passes
-  a pointer into a `CString` *temporary* that is dropped (freed) at the end of that statement,
-  before the FFI call mpv makes with it (`mp_new_client`'s own `snprintf`/`strlen` on the name)
-  ever runs -- a textbook Rust FFI dangling-pointer bug, confirmed directly by running the test
+  a pointer into a `CString` *temporary* in the `if` body's tail expression, freed at the end of
+  that `if` body, before `mpv_create_client` is entered and the FFI call mpv makes with it
+  (`mp_new_client`'s own `snprintf`/`strlen` on the name) ever runs -- a textbook Rust FFI
+  dangling-pointer bug, confirmed directly by running the test
   binary under `valgrind --tool=memcheck --track-origins=yes` (`nix shell nixpkgs#valgrind`; no
   rebuild of mpv/ffmpeg or a nightly/ASan toolchain needed -- memcheck intercepts malloc/free
   process-wide, including calls made from inside `libmpv.so`), which reported an exact "invalid
