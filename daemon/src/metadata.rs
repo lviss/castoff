@@ -78,6 +78,10 @@ pub(crate) fn fetch_metadata(program: &str, url: &str) -> Option<VideoMetadata> 
         Ok(output) => output,
         Err(e) => {
             warn!(error = %e, program, url, "failed to run yt-dlp for queue metadata lookup");
+            // `warn!` alone is silent under `cargo test` (no subscriber is installed outside
+            // `main.rs`), so a test asserting on this `None` would have no way to tell this
+            // case apart from the others below; `eprintln!` reaches cargo's captured output.
+            eprintln!("fetch_metadata({program:?}, {url:?}): failed to spawn/run yt-dlp: {e}");
             return None;
         }
     };
@@ -88,12 +92,21 @@ pub(crate) fn fetch_metadata(program: &str, url: &str) -> Option<VideoMetadata> 
             url,
             "yt-dlp metadata lookup failed"
         );
+        eprintln!(
+            "fetch_metadata({program:?}, {url:?}): yt-dlp exited with {:?}, stderr: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
         return None;
     }
     let value: serde_json::Value = match serde_json::from_slice(&output.stdout) {
         Ok(value) => value,
         Err(e) => {
             warn!(error = %e, url, "yt-dlp metadata output did not parse as JSON");
+            eprintln!(
+                "fetch_metadata({program:?}, {url:?}): yt-dlp output did not parse as JSON: {e}, stdout: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
             return None;
         }
     };
@@ -107,6 +120,9 @@ pub(crate) fn fetch_metadata(program: &str, url: &str) -> Option<VideoMetadata> 
         .and_then(|v| v.as_str())
         .map(str::to_string);
     if title.is_none() && duration_secs.is_none() && thumbnail_url.is_none() {
+        eprintln!(
+            "fetch_metadata({program:?}, {url:?}): yt-dlp JSON parsed but had no title, duration or thumbnail: {value}"
+        );
         return None;
     }
     Some(VideoMetadata {
