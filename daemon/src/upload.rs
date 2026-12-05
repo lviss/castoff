@@ -19,6 +19,7 @@ use tiny_http::{Header, Method, Response, Server};
 use tracing::{error, info, warn};
 
 use crate::images::ImageStore;
+use crate::player::ImageDeletion;
 
 /// Default port the image upload server listens on, distinct from FCast's
 /// `fcast::DEFAULT_PORT` (46899). Overridable with `CASTOFF_IMAGE_PORT`, the
@@ -45,13 +46,17 @@ const MAX_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
 /// runs on its own thread (`tiny_http::Server` is a synchronous, blocking
 /// API, not a `tokio` one) for the daemon's lifetime; production never joins
 /// it, the same as every other `main.rs`-spawned background task.
-pub fn spawn(images: Arc<ImageStore>, port: u16) -> anyhow::Result<std::thread::JoinHandle<()>> {
+pub fn spawn(
+    images: Arc<ImageStore>,
+    deletion: Arc<dyn ImageDeletion>,
+    port: u16,
+) -> anyhow::Result<std::thread::JoinHandle<()>> {
     let server = Server::http(("0.0.0.0", port))
         .map_err(|e| anyhow::anyhow!("failed to bind image upload server on port {port}: {e}"))?;
     info!(port, path = IMAGES_PATH, "image upload server listening");
     Ok(std::thread::spawn(move || {
         for request in server.incoming_requests() {
-            handle_request(&images, request);
+            handle_request(&images, deletion.as_ref(), request);
         }
     }))
 }
@@ -61,14 +66,19 @@ pub fn spawn(images: Arc<ImageStore>, port: u16) -> anyhow::Result<std::thread::
 /// (`request`'s own error, if any, is logged rather than propagated -- there
 /// is no client left to hand a further error to once `respond` itself has
 /// failed).
-fn handle_request(images: &ImageStore, request: tiny_http::Request) {
+fn handle_request(images: &ImageStore, deletion: &dyn ImageDeletion, request: tiny_http::Request) {
     let url = request.url().to_string();
     match (request.method(), url.as_str()) {
         (&Method::Post, IMAGES_PATH) => handle_upload(images, request),
         (&Method::Get, IMAGES_PATH) => handle_list(images, request),
+        (&Method::Delete, IMAGES_PATH) => handle_delete_all(deletion, request),
         (&Method::Get, path) if path.starts_with(IMAGES_PATH_PREFIX) => {
             let id = &path[IMAGES_PATH_PREFIX.len()..];
             handle_get_image(images, request, id)
+        }
+        (&Method::Delete, path) if path.starts_with(IMAGES_PATH_PREFIX) => {
+            let id = &path[IMAGES_PATH_PREFIX.len()..];
+            handle_delete_image(deletion, request, id)
         }
         _ => respond(request, Response::empty(404)),
     }
@@ -123,6 +133,41 @@ fn handle_get_image(images: &ImageStore, request: tiny_http::Request, id: &str) 
             respond(
                 request,
                 Response::from_string("failed to read stored image").with_status_code(500),
+            );
+        }
+    }
+}
+
+/// `DELETE /images/<id>`: delete one stored image (the Wallpapers screen's
+/// per-photo delete action), first removing any play-queue entry that plays
+/// it directly (see `Player::delete_image`) so a deleted image never leaves
+/// a broken queue item behind. `204` on success, `404` for an unknown id.
+fn handle_delete_image(deletion: &dyn ImageDeletion, request: tiny_http::Request, id: &str) {
+    match deletion.delete_image(id) {
+        Ok(true) => respond(request, Response::empty(204)),
+        Ok(false) => respond(request, Response::empty(404)),
+        Err(e) => {
+            warn!(error = %e, id, "failed to delete a stored image");
+            respond(
+                request,
+                Response::from_string(e.to_string()).with_status_code(500),
+            );
+        }
+    }
+}
+
+/// `DELETE /images`: delete every stored image (the Wallpapers screen's
+/// "delete all" action), cleaning up the queue in one batched step rather
+/// than once per image (see `Player::delete_all_images`'s own doc comment
+/// for why). Always `204`, including when nothing was stored.
+fn handle_delete_all(deletion: &dyn ImageDeletion, request: tiny_http::Request) {
+    match deletion.delete_all_images() {
+        Ok(()) => respond(request, Response::empty(204)),
+        Err(e) => {
+            warn!(error = %e, "failed to delete all stored images");
+            respond(
+                request,
+                Response::from_string(e.to_string()).with_status_code(500),
             );
         }
     }
@@ -236,9 +281,29 @@ mod tests {
 
     use super::*;
 
+    /// A minimal `ImageDeletion` that only deletes from the store, with no
+    /// queue to clean up -- real queue-cleanup behavior belongs to
+    /// `Player` and is covered by its own tests in `player.rs`, which
+    /// already build a real headless mpv core for every test; this
+    /// module's HTTP-plumbing tests deliberately avoid that dependency just
+    /// to prove a route returns the right status code.
+    struct ImageOnlyDeletion(Arc<ImageStore>);
+
+    impl ImageDeletion for ImageOnlyDeletion {
+        fn delete_image(&self, id: &str) -> anyhow::Result<bool> {
+            Ok(self.0.delete(id))
+        }
+
+        fn delete_all_images(&self) -> anyhow::Result<()> {
+            self.0.delete_all();
+            Ok(())
+        }
+    }
+
     /// Bind the upload server on an OS-assigned ephemeral port and return
     /// that port, mirroring `main.rs`'s own `spawn_server` test helper.
     fn spawn_test_server(images: Arc<ImageStore>) -> u16 {
+        let deletion: Arc<dyn ImageDeletion> = Arc::new(ImageOnlyDeletion(Arc::clone(&images)));
         let server = Server::http("127.0.0.1:0").expect("bind upload server");
         let ListenAddr::IP(addr) = server.server_addr() else {
             panic!("expected an IP listen address");
@@ -246,7 +311,7 @@ mod tests {
         let port = addr.port();
         std::thread::spawn(move || {
             for request in server.incoming_requests() {
-                handle_request(&images, request);
+                handle_request(&images, deletion.as_ref(), request);
             }
         });
         port
@@ -309,6 +374,25 @@ mod tests {
             .find_map(|line| line.strip_prefix("Content-Type: ").map(str::to_string));
         let body = response[header_end + 4..].to_vec();
         (status, content_type, body)
+    }
+
+    /// A minimal raw HTTP/1.1 DELETE, returning just the status code -- the
+    /// DELETE routes never return a body.
+    fn delete(port: u16, path: &str) -> u16 {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        let request =
+            format!("DELETE {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).expect("write request");
+        let mut response = String::new();
+        stream
+            .read_to_string(&mut response)
+            .expect("read response");
+        response
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse().ok())
+            .expect("status line")
     }
 
     #[test]
@@ -464,6 +548,86 @@ mod tests {
 
         let (status, _, _) = get(port, "/images/does-not-exist");
         assert_eq!(status, 404);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_stored_image_by_id_removes_it_and_returns_no_content() {
+        let dir = std::env::temp_dir().join(format!(
+            "castoff-upload-test-delete-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let images = Arc::new(ImageStore::with_dir(dir.clone()));
+        let port = spawn_test_server(Arc::clone(&images));
+
+        let (_, upload_body) = post(port, "/images", "image/png", b"to be deleted");
+        let id = serde_json::from_str::<serde_json::Value>(&upload_body)
+            .expect("valid JSON upload response")["id"]
+            .as_str()
+            .expect("response has an id")
+            .to_string();
+
+        let status = delete(port, &format!("/images/{id}"));
+        assert_eq!(status, 204);
+
+        let (status, _, _) = get(port, &format!("/images/{id}"));
+        assert_eq!(status, 404, "the deleted image must no longer be fetchable");
+        assert!(images.get(&id).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_an_unknown_image_id_is_not_found() {
+        let dir = std::env::temp_dir().join(format!(
+            "castoff-upload-test-delete-404-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let images = Arc::new(ImageStore::with_dir(dir.clone()));
+        let port = spawn_test_server(images);
+
+        let status = delete(port, "/images/does-not-exist");
+        assert_eq!(status, 404);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_all_images_removes_every_stored_image() {
+        let dir = std::env::temp_dir().join(format!(
+            "castoff-upload-test-delete-all-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let images = Arc::new(ImageStore::with_dir(dir.clone()));
+        let port = spawn_test_server(Arc::clone(&images));
+        post(port, "/images", "image/png", b"first");
+        post(port, "/images", "image/jpeg", b"second");
+        assert_eq!(images.list().len(), 2, "precondition: two images stored");
+
+        let status = delete(port, "/images");
+        assert_eq!(status, 204);
+
+        assert!(images.list().is_empty(), "every stored image must be gone");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_all_images_with_nothing_stored_is_still_no_content() {
+        let dir = std::env::temp_dir().join(format!(
+            "castoff-upload-test-delete-all-empty-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let images = Arc::new(ImageStore::with_dir(dir.clone()));
+        let port = spawn_test_server(images);
+
+        let status = delete(port, "/images");
+        assert_eq!(status, 204);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
