@@ -52,10 +52,11 @@ const CLOCK_FONT_SIZE: i64 = 178;
 const CLOCK_PADDING_X: i64 = 80;
 const CLOCK_PADDING_Y: i64 = 60;
 
-/// The wallpaper photo's capture-date label (see `photo_metadata.rs`), drawn
-/// as a second line below the clock when a wallpaper photo with valid EXIF
-/// capture-date metadata is showing -- a Chromecast-ambient-screen look.
-/// ~1/3 of the clock's own text size, per the captain's ask.
+/// The wallpaper photo's capture-date/location label (see
+/// `photo_metadata.rs`, `combine_wallpaper_label`), drawn as a second line
+/// below the clock when a wallpaper photo with valid EXIF capture-date and/
+/// or GPS metadata is showing -- a Chromecast-ambient-screen look. ~1/3 of
+/// the clock's own text size, per the captain's ask.
 const DATE_FONT_SIZE: i64 = CLOCK_FONT_SIZE / 3;
 const _: () = assert!(DATE_FONT_SIZE < CLOCK_FONT_SIZE);
 
@@ -112,7 +113,7 @@ impl IdleScreen {
                 draw_ass(mpv, OSD_OVERLAY_BG_ID, &bg)
                     .map_err(|e| anyhow::anyhow!("osd-overlay (background) failed: {e:?}"))?;
                 // No photo is showing behind the plain black backdrop, so
-                // there is never a capture-date label to draw here.
+                // there is never a capture-date/location label to draw here.
                 draw_ass(mpv, OSD_OVERLAY_FG_ID, &clock_fg_ass(alpha, twenty_four_hour, None))
                     .map_err(|e| anyhow::anyhow!("osd-overlay (foreground) failed: {e:?}"))
             }
@@ -120,14 +121,14 @@ impl IdleScreen {
     }
 
     /// Draw just the clock text (and, when `date_label` is `Some`, the
-    /// wallpaper photo's capture date below it), fully opaque, and clear the
-    /// background rect outright (`format="none"`, same as
-    /// `IdleScreenController::hide`) so whatever mpv is currently showing as
-    /// the video frame -- an idle-screen wallpaper image, see
+    /// wallpaper photo's capture date and/or location below it), fully
+    /// opaque, and clear the background rect outright (`format="none"`,
+    /// same as `IdleScreenController::hide`) so whatever mpv is currently
+    /// showing as the video frame -- an idle-screen wallpaper image, see
     /// `settings::IdleSettings::picture_duration_secs` -- shows through
     /// instead of being covered by the clock's own opaque backdrop. The
     /// clock itself is drawn exactly as `render` draws it otherwise; only
-    /// the backdrop (and the optional date line) differ.
+    /// the backdrop (and the optional date/location line) differ.
     fn render_over_wallpaper(
         self,
         mpv: &Mpv,
@@ -150,11 +151,13 @@ impl IdleScreen {
 /// `CLOCK_PADDING_Y` margin, at `CLOCK_FONT_SIZE`, shared by
 /// `IdleScreen::render` and `render_over_wallpaper` so the two backdrops
 /// (opaque black vs. a wallpaper image) draw an identical clock. When
-/// `date_label` is `Some`, it is appended as a second, smaller
+/// `date_label` is `Some` (the capture date, the location, or both combined
+/// by `combine_wallpaper_label`), it is appended as a second, smaller
 /// (`DATE_FONT_SIZE`) line below the clock via ASS's `\N` line break -- still
 /// one `osd-overlay` event, so `\an3\pos` anchors the bottom-right corner of
-/// the whole two-line block (i.e. the date line's corner), which is what
-/// pushes the clock line up to make room rather than overlapping it.
+/// the whole two-line block (i.e. the date/location line's corner), which is
+/// what pushes the clock line up to make room, and right-aligns that line
+/// with the clock above it, rather than overlapping or drifting from it.
 fn clock_fg_ass(alpha: u8, twenty_four_hour: bool, date_label: Option<&str>) -> String {
     let text = local_time_display(twenty_four_hour);
     let x = CANVAS_WIDTH - CLOCK_PADDING_X;
