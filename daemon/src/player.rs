@@ -827,13 +827,14 @@ impl Player {
         self.idle.current()
     }
 
-    /// The currently-rotated idle-screen wallpaper's capture-date label (see
-    /// `idle_screen::IdleScreenController::wallpaper_date_label`), or `None`
-    /// while no wallpaper photo is showing or it had no plausible EXIF
-    /// capture date.
+    /// The currently-rotated idle-screen wallpaper's combined capture-date/
+    /// location label (see
+    /// `idle_screen::IdleScreenController::wallpaper_detail_label`), or
+    /// `None` while no wallpaper photo is showing or it had neither a
+    /// plausible EXIF capture date nor a resolvable GPS location.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn wallpaper_date_label(&self) -> Option<String> {
-        self.idle.wallpaper_date_label()
+    pub fn wallpaper_detail_label(&self) -> Option<String> {
+        self.idle.wallpaper_detail_label()
     }
 
     /// Whether a web page is currently displayed by the browser engine.
@@ -3858,9 +3859,9 @@ mod tests {
             "the idle clock stays the current idle screen while a wallpaper rotates behind it"
         );
         assert_eq!(
-            player.wallpaper_date_label(),
+            player.wallpaper_detail_label(),
             None,
-            "a wallpaper image with no EXIF capture-date metadata must show no date label"
+            "a wallpaper image with no EXIF capture-date/GPS metadata must show no detail label"
         );
     }
 
@@ -3883,7 +3884,7 @@ mod tests {
         );
 
         assert_eq!(
-            player.wallpaper_date_label(),
+            player.wallpaper_detail_label(),
             Some("June 8, 2024".to_string()),
             "the photo's own EXIF DateTimeOriginal must be surfaced, not a file timestamp"
         );

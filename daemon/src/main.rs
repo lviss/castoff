@@ -1,4 +1,5 @@
 mod fcast;
+mod geocode;
 mod idle_screen;
 mod images;
 mod metadata;

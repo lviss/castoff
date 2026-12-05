@@ -255,13 +255,19 @@ and only the resulting id/URL crosses FCast, in an ordinary `Play`:
   `idle-active` property goes false once a wallpaper image is loaded, but FCast clients still see
   `PlaybackUpdate.state = Idle`: this is the idle screen, not content anyone asked to play. See
   [`daemon/src/idle_screen.rs`](daemon/src/idle_screen.rs).
-- **Wallpaper photo capture date.** When a rotated-in wallpaper photo has a plausible EXIF capture
-  date (`DateTimeOriginal`, or `DateTimeDigitized` as the closest equivalent) -- never the stored
-  file's filesystem creation/modification time -- it is shown as a second, smaller line under the
-  clock (e.g. "June 8, 2024"), a Chromecast-ambient-screen look. A missing, unparseable, or
-  implausible value (a hardware-clock-reset placeholder like `1970:01:01`, an out-of-range
-  calendar field, or a future date) shows nothing extra rather than a fallback date. See
-  [`daemon/src/photo_metadata.rs`](daemon/src/photo_metadata.rs).
+- **Wallpaper photo capture date and location.** When a rotated-in wallpaper photo has a plausible
+  EXIF capture date (`DateTimeOriginal`, or `DateTimeDigitized` as the closest equivalent) -- never
+  the stored file's filesystem creation/modification time -- it is shown as a second, smaller line
+  under the clock (e.g. "June 8, 2024"), a Chromecast-ambient-screen look. A missing, unparseable,
+  or implausible value (a hardware-clock-reset placeholder like `1970:01:01`, an out-of-range
+  calendar field, or a future date) shows nothing extra rather than a fallback date. When the photo
+  also has GPS EXIF (`GPSLatitude`/`GPSLongitude`), that same line also carries the nearest big
+  city (e.g. "June 8, 2024 · Monterey, CA"), resolved fully offline against a vendored GeoNames
+  `cities15000` extract (no network lookup, no API key) -- see
+  [`daemon/src/geocode.rs`](daemon/src/geocode.rs). A missing GPS fix (including the common
+  `(0, 0)` "no fix" placeholder) or a nearest city implausibly far from the coordinates shows no
+  location, the same "show nothing rather than something misleading" contract the date half
+  already follows. See [`daemon/src/photo_metadata.rs`](daemon/src/photo_metadata.rs).
 
 ### Idle-screen settings (private extension)
 
@@ -1058,3 +1064,6 @@ can be layered on later without a rewrite.
   `services.cage` module.
 - [FCast](https://fcast.org/) / [futo-org/fcast](https://github.com/futo-org/fcast) -- the local
   control protocol this daemon implements a subset of.
+- City data (c) [GeoNames.org](https://www.geonames.org/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+  -- the `cities15000` extract vendored at [`daemon/assets/cities15000.tsv`](daemon/assets/cities15000.tsv)
+  for offline nearest-city lookup (see [`daemon/src/geocode.rs`](daemon/src/geocode.rs)).
