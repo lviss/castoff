@@ -30,6 +30,37 @@ libc = "0.2"
 # minimal-dependency style; runs on its own thread, independent of the
 # tokio runtime the FCast server uses.
 tiny_http = "0.12"
+# Blocking HTTP client for the Jellyfin Session REST API (`daemon/src/jellyfin.rs`):
+# passthrough playback control, now-playing polling and remote-nav dispatch,
+# plus discovering the browser engine's DevTools HTTP endpoint (`cdp.rs`).
+# Every `Player` method this backs (`pause`/`resume`/`seek`/`set_volume`/the
+# new remote-command dispatch) is already a plain synchronous function called
+# via `spawn_blocking` from `main.rs`'s async dispatch, so a blocking client
+# fits that existing shape directly rather than threading a second, async
+# HTTP stack through the daemon -- the same "smallest dependency that fits
+# this crate's style" reasoning as `tiny_http` above, just for the client
+# side instead of the server side.
+# `native-certs` makes ureq trust the OS's own certificate store
+# (`rustls-native-certs`) instead of only the bundled Mozilla root list
+# (`webpki-roots`) -- the same store the browser engine and every other
+# process on the box already trust. `probe_server` (this module's own
+# `/System/Info/Public` detection GET) is otherwise the one thing in this
+# daemon that talks real outbound HTTPS to a server the operator chose, and
+# a server behind a self-signed or private-CA certificate the OS trusts but
+# `webpki-roots` does not would make that GET fail -- silently, since a
+# probe failure only logs at `debug!` -- and look exactly like "this URL
+# isn't a Jellyfin server" from the outside, with no routing/string-matching
+# bug involved at all.
+ureq = { version = "2", features = ["json", "native-certs"] }
+# Blocking Chrome DevTools Protocol client (`daemon/src/cdp.rs`), used only to
+# drive the Jellyfin login page already displayed in the browser engine (click
+# its Quick Connect button, then read back the token/user/device id its own
+# login flow obtained) -- see README's "How Jellyfin control works". Plain
+# `tungstenite` (not `tokio-tungstenite`): the CDP session is used from the
+# same blocking background thread that waits, possibly for minutes, on a
+# human approving the on-screen code, which fits a thread-per-wait model, not
+# the async runtime `main.rs`'s FCast server uses for everything else.
+tungstenite = "0.24"
 # Reads a stored/uploaded photo's own embedded EXIF capture date
 # (`DateTimeOriginal`/`DateTimeDigitized`, see `daemon/src/photo_metadata.rs`)
 # for idle-screen wallpaper display -- never the file's filesystem

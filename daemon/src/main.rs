@@ -1,7 +1,9 @@
+mod cdp;
 mod fcast;
 mod geocode;
 mod idle_screen;
 mod images;
+mod jellyfin;
 mod metadata;
 mod overlay;
 mod photo_metadata;
@@ -25,8 +27,8 @@ use tracing::{debug, error, info, warn};
 use fcast::{
     IdleSettingsUpdateMessage, ImageWallpaperUpdateMessage, Opcode, PlayMessage,
     PlaybackErrorMessage, PlaybackState, PlaybackUpdateMessage, QueueJumpToIndexMessage,
-    QueueStateMessage, SeekMessage, SetIdleSettingsMessage, SetImageWallpaperMessage,
-    SetSpeedMessage, SetVolumeMessage, VersionMessage,
+    QueueStateMessage, RemoteCommandMessage, SeekMessage, SetIdleSettingsMessage,
+    SetImageWallpaperMessage, SetSpeedMessage, SetVolumeMessage, VersionMessage,
 };
 use player::Player;
 use settings::IdleSettings;
@@ -314,6 +316,13 @@ async fn dispatch(writer: &SharedWriter, player: &Arc<Player>, frame: fcast::Fra
             info!(speed = msg.speed, "received SetSpeed");
             let p = Arc::clone(player);
             tokio::task::spawn_blocking(move || p.set_speed(msg.speed)).await??;
+            send_status(writer, player).await
+        }
+        Opcode::RemoteCommand => {
+            let msg: RemoteCommandMessage = serde_json::from_slice(&frame.body)?;
+            info!(command = ?msg.command, "received RemoteCommand");
+            let p = Arc::clone(player);
+            tokio::task::spawn_blocking(move || p.remote_command(msg.command)).await??;
             send_status(writer, player).await
         }
         Opcode::RequestQueue => {
