@@ -11,6 +11,7 @@
 //! (`webpage.rs`); see README's "How webpage (dashboard) display works".
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -273,6 +274,16 @@ pub(crate) struct IdleScreenController {
     /// every redraw -- see `settings::SettingsStore`'s doc comment for why a
     /// remote change needs no restart.
     settings: SettingsStore,
+    /// Every refresh thread `show` has ever spawned (see its doc comment),
+    /// test-only teardown so `shutdown_refresh_threads` can stop and join
+    /// all of them, not just whichever is current.
+    #[cfg_attr(not(test), allow(dead_code))]
+    refresh_threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// Sticky flag the refresh thread checks on every wake, set by
+    /// `shutdown_refresh_threads`. See that method's doc comment for why
+    /// this exists alongside the thread's own generation check.
+    #[cfg_attr(not(test), allow(dead_code))]
+    refresh_shutdown: Arc<AtomicBool>,
 }
 
 impl IdleScreenController {
@@ -292,6 +303,8 @@ impl IdleScreenController {
             on_eof,
             on_wallpaper_tick,
             settings,
+            refresh_threads: Mutex::new(Vec::new()),
+            refresh_shutdown: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -351,8 +364,15 @@ impl IdleScreenController {
             let operation = Arc::clone(&self.operation);
             let on_wallpaper_tick = self.on_wallpaper_tick.clone();
             let settings = self.settings.clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(interval);
+            let refresh_shutdown = Arc::clone(&self.refresh_shutdown);
+            let handle = std::thread::spawn(move || loop {
+                // `park_timeout` (rather than `sleep`) so
+                // `shutdown_refresh_threads` can wake this thread immediately
+                // via `unpark` instead of waiting out the rest of `interval`.
+                std::thread::park_timeout(interval);
+                if refresh_shutdown.load(Ordering::Acquire) {
+                    return;
+                }
                 let still_current = {
                     let state = state.lock().unwrap();
                     state.generation == generation && state.current == Some(screen)
@@ -391,6 +411,9 @@ impl IdleScreenController {
                     screen.render(&mpv, 255, twenty_four_hour)
                 };
             });
+            let mut threads = self.refresh_threads.lock().unwrap();
+            threads.retain(|h| !h.is_finished());
+            threads.push(handle);
         }
         if let Some(cb) = &self.on_change {
             cb(self);
@@ -423,6 +446,29 @@ impl IdleScreenController {
             cb(self);
         }
         Ok(())
+    }
+
+    /// Test-only teardown: stops every refresh thread `show` has ever
+    /// spawned and joins them. Without this, a refresh thread left running
+    /// past the end of a test (nothing calls `hide`/a further `show` to
+    /// change its `generation`) still wakes up on its own ~1s cadence and
+    /// calls into `mpv` -- harmless while the real core just sits idle for
+    /// the rest of the process, but a real hazard for a test-only teardown
+    /// that is about to destroy that core out from under it (see
+    /// `player.rs`'s `Player` `Drop` impl, which calls this *before* that
+    /// destruction -- a captured backtrace showed exactly this thread
+    /// crashing inside `mpv_command` once that destruction stopped being
+    /// deferred to whenever `Arc<Mpv>`'s refcount happened to reach zero).
+    /// `unpark` wakes any thread already blocked in `park_timeout`
+    /// immediately rather than waiting out the rest of `interval`; the
+    /// sticky flag covers the case where a thread hasn't parked yet.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn shutdown_refresh_threads(&self) {
+        self.refresh_shutdown.store(true, Ordering::Release);
+        for handle in self.refresh_threads.lock().unwrap().drain(..) {
+            handle.thread().unpark();
+            let _ = handle.join();
+        }
     }
 
     /// Spawn the background thread that watches for mpv reaching
