@@ -1185,16 +1185,30 @@ impl ImageDeletion for Player {
 /// creation) -- the actual mechanism behind the "several dozen real headless
 /// mpv cores" hazard `headless_mpv`'s doc comment describes, which
 /// `RUST_TEST_THREADS=1` alone does not prevent: it only serializes
-/// concurrent *creation*, not this indefinite accumulation. Sending mpv's
-/// `quit` command triggers a real core shutdown, which broadcasts
-/// `Event::Shutdown` to every handle bound to it (the main one and every
-/// `create_client` one), waking each blocked watcher; joining them then
-/// guarantees the core is actually gone -- not just asked to go -- before
-/// the next test's `headless_mpv()` runs. Production never drops its one
-/// `Player` before process exit, so this never runs there.
+/// concurrent *creation*, not this indefinite accumulation.
+///
+/// This used to just send mpv's `quit` command and join `watcher_threads`,
+/// relying on `self.mpv`'s eventual `Arc` drop (libmpv2's `Mpv::Drop`) to
+/// call `mpv_destroy` once every clone (this field, plus the ones
+/// `IdleScreenController` and `PlaybackOverlay` each hold) is gone -- which
+/// is still exactly what this impl does, for only those two client-held
+/// fields now rather than the untracked refresh/spinner threads too (below).
+/// The refresh/spinner thread joins here are real, independently-worth-fixing
+/// concurrency hazards, but neither was the underlying SIGSEGV's root cause:
+/// that was a `libmpv2` `create_client` use-after-free, fixed at its two call
+/// sites in `spawn_async_event_watcher`/`spawn_lifecycle_watcher`. See
+/// AGENTS.md's entry on this bug for the full investigation and the valgrind
+/// evidence that settled it.
 #[cfg(test)]
 impl Drop for Player {
     fn drop(&mut self) {
+        // Both of these poll/sleep on their own timer rather than blocking on
+        // mpv's event queue, so nothing about the `quit` below wakes them;
+        // left running, either can still be mid-`mpv.command()` on the
+        // shared core once it starts tearing down. Must run before `quit`,
+        // see each one's own doc comment.
+        self.idle.shutdown_refresh_threads();
+        self.overlay.shutdown_spinner_threads();
         let _ = self.mpv.command("quit", &[]);
         for handle in self.watcher_threads.drain(..) {
             let _ = handle.join();
@@ -1698,8 +1712,22 @@ fn spawn_async_event_watcher(
     status_tx: watch::Sender<PlaybackUpdateMessage>,
     queue: QueueHandles,
 ) -> Result<std::thread::JoinHandle<()>> {
+    // `None`, not `Some("castoff-event-watcher")`: libmpv2 6.0.0's
+    // `create_client` passes `CString::new(name)?.as_ptr()` straight into the
+    // FFI call -- the `CString` is a temporary in the `if` body's tail
+    // expression, freed at the end of that `if` body, before
+    // `mpv_create_client` is entered and ever reads through the pointer it
+    // was just handed. Confirmed via `valgrind` memcheck as a real
+    // use-after-free inside mpv's own `mp_new_client` (an `strlen` on already
+    // -freed memory), not a hypothetical: this is the actual root cause of
+    // this project's long-standing intermittent SIGSEGV (see AGENTS.md) --
+    // the corrupted read there was heap-adjacent to, and ultimately
+    // corrupted, state a *later* `enable_event` call crashed dereferencing.
+    // `None` takes the FFI call's own `ptr::null()` branch instead, which
+    // this bug cannot reach; the name was cosmetic (only used in mpv's own
+    // logs), so losing it costs nothing here.
     let events = mpv
-        .create_client(Some("castoff-event-watcher"))
+        .create_client(None)
         .map_err(|e| anyhow::anyhow!("failed to create mpv event client: {e:?}"))?;
     // A fresh client doesn't necessarily have these enabled; ask explicitly
     // for the ones this watcher depends on.
@@ -1885,8 +1913,10 @@ fn spawn_lifecycle_watcher(
     webpage: Arc<WebpageController>,
     status_tx: watch::Sender<PlaybackUpdateMessage>,
 ) -> Result<std::thread::JoinHandle<()>> {
+    // `None`: see `spawn_async_event_watcher`'s `create_client` call for why
+    // -- the same libmpv2 `create_client` use-after-free applies here too.
     let events = mpv
-        .create_client(Some("castoff-lifecycle"))
+        .create_client(None)
         .map_err(|e| anyhow::anyhow!("failed to create mpv lifecycle client: {e:?}"))?;
     // A fresh client doesn't necessarily have these enabled; ask explicitly
     // for the two this watcher depends on.
@@ -2035,6 +2065,27 @@ pub(crate) fn now_millis() -> u64 {
 /// `metadata_lookup_never_leaves_a_background_thread_racing_a_later_real_mpv_core`.
 /// Production (`Player::play`) still spawns the real background thread, since
 /// queuing a video must never block on the lookup.
+///
+/// (4)/(5), found later (2026-12-02/03) investigating a fresh occurrence of the
+/// same `SIGSEGV`: `IdleScreenController::show`'s ~1s idle-clock refresh
+/// thread and `PlaybackOverlay::spawn_spinner`'s loading-spinner thread each
+/// had the same shape as (3) -- an untracked `std::thread::spawn` whose
+/// `JoinHandle` was simply discarded -- except each only exited on its own
+/// *generation* changing (a later `show`/`hide`, or a later
+/// `play`/`clear`/`reveal`), never on `Event::Shutdown`, so a test that
+/// dropped `Player` before anything else touched that generation left it
+/// genuinely still running, still periodically calling into `mpv`. Fixed the
+/// same way as the watcher threads above (see `Player`'s `Drop` impl):
+/// `IdleScreenController::shutdown_refresh_threads` and
+/// `PlaybackOverlay::shutdown_spinner_threads` each set a sticky flag and
+/// `unpark` (rather than wait out) every thread they have ever spawned, then
+/// join all of them, called from `Player::Drop` before it sends `quit`. See
+/// `idle_clock_and_spinner_threads_never_leave_a_background_thread_racing_a_later_real_mpv_core`.
+/// **Fixing (4)/(5) (and (1)-(3)) did not eliminate the crash.** The actual
+/// root cause was a `libmpv2` `create_client` use-after-free, found and fixed
+/// separately (see AGENTS.md's entry on this bug for the valgrind evidence);
+/// do not treat a future occurrence as explained by (1)-(5) without
+/// confirming the current backtrace actually matches one of them.
 #[cfg(test)]
 pub(crate) fn headless_mpv() -> Arc<Mpv> {
     Arc::new(
@@ -5026,6 +5077,54 @@ mod tests {
         // Immediately spin up a second real headless mpv core: this is the
         // shape that used to race the old leftover background thread.
         let _second = headless_player();
+    }
+
+    /// Regression test for two more untracked-background-thread hazards
+    /// found investigating the same class of SIGSEGV as the test above:
+    /// `IdleScreenController::show`'s ~1s idle-clock refresh thread and
+    /// `PlaybackOverlay::spawn_spinner`'s loading-spinner thread were each
+    /// spawned with their `JoinHandle` simply discarded, and each only
+    /// exited on its own *generation* changing (a later `show`/`hide`, or a
+    /// later `play`/`clear`/`reveal`) -- never on `Event::Shutdown`, and
+    /// never joined by the old test-only `Player::Drop`. A test that drops
+    /// `Player` immediately after `play()` (before either thread's
+    /// generation is naturally invalidated by anything else) left both
+    /// still genuinely alive and still due to wake on their own schedule and
+    /// call into `mpv` again. `headless_player()` already starts the idle
+    /// clock (so its refresh thread is always running by the time this
+    /// function's `player` exists), and the `play` below starts the
+    /// spinner; dropping `player` right after, with neither thread's
+    /// generation touched by anything since, is exactly the shape that used
+    /// to leave both racing a later real mpv core -- now
+    /// `IdleScreenController::shutdown_refresh_threads` and
+    /// `PlaybackOverlay::shutdown_spinner_threads` stop and join them before
+    /// `Player::Drop` tears down the core itself. Spinning up a second real
+    /// core straight afterward is what would have raced either leftover
+    /// thread.
+    #[test]
+    fn idle_clock_and_spinner_threads_never_leave_a_background_thread_racing_a_later_real_mpv_core(
+    ) {
+        // Repeated, not a single drop-then-recreate: the leftover thread has
+        // to actually wake and call into the old core's now-destroyed mpv
+        // handle during the brief window the next core is being built, so
+        // one iteration only wins this race sometimes. Looping (like
+        // `concurrent_plays_leave_mpv_on_the_last_submitted_load` above
+        // does for its own race) is what made this reliably reproduce the
+        // SIGSEGV before the fix.
+        for _ in 0..20 {
+            let player = headless_player();
+            let play = PlayMessage {
+                url: Some("av://lavfi:testsrc=size=64x64:rate=10:duration=30".to_string()),
+                ..Default::default()
+            };
+            player.play(&play).expect("play");
+            drop(player);
+        }
+
+        let second = headless_player();
+        second
+            .show_idle_screen(IdleScreen::Clock)
+            .expect("second core must still work");
     }
 
     /// The queue (its items and current position) must survive a daemon

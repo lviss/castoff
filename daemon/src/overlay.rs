@@ -34,6 +34,7 @@
 //!   a not-yet-cleared video frame can't flash through), then the rect is
 //!   dropped once the clock's own opaque background covers the canvas.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -114,6 +115,16 @@ pub(crate) struct PlaybackOverlay {
     /// Multiplier on every animation duration, read once from the environment
     /// at startup (see `parse_slowdown`). `1.0` is the shipping behavior.
     slowdown: f64,
+    /// Every spinner thread `spawn_spinner` has ever spawned, test-only
+    /// teardown so `shutdown_spinner_threads` can stop and join all of them
+    /// (see `idle_screen.rs`'s `IdleScreenController::refresh_threads`,
+    /// the same pattern for the same reason).
+    #[cfg_attr(not(test), allow(dead_code))]
+    spinner_threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// Sticky flag the spinner thread checks on every wake, set by
+    /// `shutdown_spinner_threads`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    spinner_shutdown: Arc<AtomicBool>,
 }
 
 impl PlaybackOverlay {
@@ -122,6 +133,8 @@ impl PlaybackOverlay {
             mpv,
             state: Arc::new(Mutex::new(State::default())),
             slowdown: animation_slowdown_from_env(),
+            spinner_threads: Mutex::new(Vec::new()),
+            spinner_shutdown: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -234,7 +247,8 @@ impl PlaybackOverlay {
         let mpv = Arc::clone(&self.mpv);
         let state = Arc::clone(&self.state);
         let step = scale_duration(SPINNER_STEP, self.slowdown);
-        std::thread::spawn(move || {
+        let spinner_shutdown = Arc::clone(&self.spinner_shutdown);
+        let handle = std::thread::spawn(move || {
             let mut angle = 0.0;
             // Schedule against an absolute deadline rather than sleeping a
             // fixed `step` each turn: `thread::sleep` overshoots by scheduler
@@ -246,7 +260,14 @@ impl PlaybackOverlay {
             loop {
                 let now = Instant::now();
                 if next > now {
-                    std::thread::sleep(next - now);
+                    // `park_timeout` (rather than `sleep`) so
+                    // `shutdown_spinner_threads` can wake this thread
+                    // immediately via `unpark` instead of waiting out the
+                    // rest of this step.
+                    std::thread::park_timeout(next - now);
+                }
+                if spinner_shutdown.load(Ordering::Acquire) {
+                    return;
                 }
                 next += step;
                 // Hold the lock across the (single) spinner draw so it can
@@ -262,6 +283,9 @@ impl PlaybackOverlay {
                 let _ = draw_spinner(&mpv, angle);
             }
         });
+        let mut threads = self.spinner_threads.lock().unwrap();
+        threads.retain(|h| !h.is_finished());
+        threads.push(handle);
         Ok(())
     }
 
@@ -343,6 +367,25 @@ impl PlaybackOverlay {
         state.active = false;
         state.opacity = 0;
         clear_overlay(&self.mpv)
+    }
+
+    /// Test-only teardown: stops every spinner thread `spawn_spinner` has
+    /// ever spawned and joins them. Without this, a spinner thread left
+    /// running past the end of a test (nothing bumped its `generation` via
+    /// `clear`/`reveal`/a newer `spawn_spinner`) still wakes up on its own
+    /// ~33ms cadence and calls into `mpv` -- harmless in production, where
+    /// the core just keeps running, but a real hazard for a test-only
+    /// teardown about to destroy that core out from under it (see
+    /// `player.rs`'s `Player` `Drop` impl, which calls this first, and
+    /// `idle_screen.rs`'s `IdleScreenController::shutdown_refresh_threads`,
+    /// the same pattern for the same underlying hazard).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn shutdown_spinner_threads(&self) {
+        self.spinner_shutdown.store(true, Ordering::Release);
+        for handle in self.spinner_threads.lock().unwrap().drain(..) {
+            handle.thread().unpark();
+            let _ = handle.join();
+        }
     }
 }
 
