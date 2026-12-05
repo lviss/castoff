@@ -21,6 +21,22 @@ use crate::queue::Queue;
 use crate::settings::{IdleSettings, SettingsStore};
 use crate::webpage::WebpageController;
 
+/// What `upload.rs`'s `DELETE` routes need to react to an image being
+/// removed -- cleaning up any play-queue entry that plays it directly, and
+/// then removing the image itself -- without pulling a full `Player`/mpv
+/// core into that module's own lightweight HTTP tests (see `Handles` above
+/// for the same "bundle only what's needed" reasoning). `Player` is the
+/// only production implementation.
+pub trait ImageDeletion: Send + Sync {
+    /// Delete one stored image by id, first removing any queue entry that
+    /// plays it directly (see `Player::delete_image`). Returns whether `id`
+    /// was a known image.
+    fn delete_image(&self, id: &str) -> Result<bool>;
+    /// Delete every stored image, with the same queue cleanup per image
+    /// (see `Player::delete_all_images`).
+    fn delete_all_images(&self) -> Result<()>;
+}
+
 pub struct Player {
     mpv: Arc<Mpv>,
     idle: Arc<IdleScreenController>,
@@ -811,6 +827,15 @@ impl Player {
         self.idle.current()
     }
 
+    /// The currently-rotated idle-screen wallpaper's capture-date label (see
+    /// `idle_screen::IdleScreenController::wallpaper_date_label`), or `None`
+    /// while no wallpaper photo is showing or it had no plausible EXIF
+    /// capture date.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn wallpaper_date_label(&self) -> Option<String> {
+        self.idle.wallpaper_date_label()
+    }
+
     /// Whether a web page is currently displayed by the browser engine.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn webpage_active(&self) -> bool {
@@ -1039,6 +1064,114 @@ impl Player {
     /// render/rotation code on its next ~1s tick -- no restart needed.
     pub fn set_idle_settings(&self, settings: IdleSettings) {
         self.settings.set(settings);
+    }
+
+    /// Remove every queue entry whose url matches `is_removed` (an uploaded
+    /// image's own `file://` URL, see `ImageStore::file_url_for`) and, if
+    /// that included the queue's current item, react exactly the way
+    /// `auto_advance_queue` does for an ordinary end-of-file skip: play
+    /// whatever now takes its place, or fall back to the idle clock if
+    /// nothing does -- a single step, taken once for the whole batch
+    /// `is_removed` matches, not once per matched entry (see
+    /// `delete_all_images`, the one caller that removes more than one
+    /// image's entries at a time). Called with `self.operation` already
+    /// held, by `delete_image`/`delete_all_images` below.
+    ///
+    /// `previous` in the `QueueRollback` threaded through here is always
+    /// `None`, unlike `play`/`play_jumped_item`/`auto_advance_queue`: there
+    /// is no sensible position to roll back *to* if this load also fails,
+    /// since the old current item is gone for good (its image was just
+    /// deleted), not merely superseded. But the rollback's `index` still
+    /// has to travel with the submission exactly as those callers' do --
+    /// `execute_play` threads it into `Routing::submit` (see
+    /// `play_media`/`Routing`), which is what lets an *asynchronous*
+    /// failure (resolved later by `spawn_async_event_watcher`, well after
+    /// this call returns -- see its own doc comment) also revert the queue
+    /// position; a synchronous failure is reverted directly below, the same
+    /// way `auto_advance_queue` and `play_jumped_item` do.
+    fn remove_queue_entries_matching_locked(
+        &self,
+        mut is_removed: impl FnMut(&str) -> bool,
+    ) -> Result<()> {
+        let (removal, next_item, landing_index) = {
+            let mut queue = self.queue.lock().unwrap();
+            let removal =
+                queue.remove_matching(|msg| msg.url.as_deref().is_some_and(&mut is_removed));
+            (removal, queue.current_item().cloned(), queue.position())
+        };
+        if removal.removed_count == 0 {
+            return Ok(());
+        }
+        self.persist_queue();
+        self.publish_queue_state();
+        if !removal.removed_current {
+            return Ok(());
+        }
+        match next_item {
+            Some(item) => {
+                let rollback = landing_index.map(|index| QueueRollback {
+                    index,
+                    previous: None,
+                });
+                match execute_play(&self.handles(), &item, rollback) {
+                    Ok(()) => {
+                        self.publish_status();
+                        Ok(())
+                    }
+                    Err(e) => {
+                        error!(
+                            error = %e,
+                            "failed to auto-advance past a deleted image's queue entry; stopping"
+                        );
+                        let result = self.stop_locked();
+                        revert_queue_position(
+                            &self.queue,
+                            self.state_path.as_deref(),
+                            &self.queue_tx,
+                            rollback,
+                        );
+                        result
+                    }
+                }
+            }
+            None => self.stop_locked(),
+        }
+    }
+}
+
+impl ImageDeletion for Player {
+    /// Delete one stored image by id (`upload.rs`'s `DELETE /images/<id>`
+    /// route), first removing any play-queue entry that plays it directly
+    /// so the queue never holds a broken item once the underlying file is
+    /// gone. Returns whether `id` was a known image.
+    fn delete_image(&self, id: &str) -> Result<bool> {
+        let _operation = self.operation.lock().unwrap();
+        let Some(url) = self.images.file_url_for(id) else {
+            return Ok(false);
+        };
+        self.remove_queue_entries_matching_locked(|entry_url| entry_url == url)?;
+        Ok(self.images.delete(id))
+    }
+
+    /// Delete every stored image (`upload.rs`'s `DELETE /images` route --
+    /// the Wallpapers screen's "delete all" action), with the same queue
+    /// cleanup as `delete_image`, but as one queue mutation for the whole
+    /// batch: removing each image's queue entries separately would let an
+    /// intermediate survivor -- itself about to be deleted this same call --
+    /// actually start playing before the next iteration removes it too,
+    /// cascading through real mpv loads and overlay fades instead of
+    /// advancing once to the final survivor.
+    fn delete_all_images(&self) -> Result<()> {
+        let _operation = self.operation.lock().unwrap();
+        let urls: std::collections::HashSet<String> = self
+            .images
+            .list()
+            .iter()
+            .filter_map(|image| self.images.file_url_for(&image.id))
+            .collect();
+        self.remove_queue_entries_matching_locked(|entry_url| urls.contains(entry_url))?;
+        self.images.delete_all();
+        Ok(())
     }
 }
 
@@ -2304,6 +2437,49 @@ mod tests {
         0x60, 0x00, 0x00, 0x00, 0x06, 0x00, 0x02, 0x30, 0x81, 0xd0, 0x2f, 0x00, 0x00, 0x00, 0x00,
         0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     ];
+
+    /// A CRC-32 (the IEEE 802.3/zlib/PNG polynomial), needed to hand-build a
+    /// PNG chunk for `minimal_png_with_exif_date`'s inserted `eXIf` chunk --
+    /// not worth a dependency for one test fixture.
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    /// `MINIMAL_PNG` with a real EXIF `DateTimeOriginal` of `date` embedded
+    /// in PNG's own `eXIf` ancillary chunk (inserted right after `IHDR`,
+    /// before `IDAT` -- `exif::Reader` reads PNG's `eXIf` chunk directly, see
+    /// `photo_metadata.rs`'s doc comment). Still the exact same decodable 1x1
+    /// pixel stream as `MINIMAL_PNG`, so mpv's real `idle-active` transition
+    /// used to detect wallpaper rotation below stays just as deterministic
+    /// as the plain-`MINIMAL_PNG` rotation test's.
+    fn minimal_png_with_exif_date(date: &[u8; 19]) -> Vec<u8> {
+        let exif_tiff =
+            crate::photo_metadata::build_tiff_with_date_field(0x9003 /* DateTimeOriginal */, date);
+        let mut type_and_data = Vec::with_capacity(4 + exif_tiff.len());
+        type_and_data.extend_from_slice(b"eXIf");
+        type_and_data.extend_from_slice(&exif_tiff);
+        let mut chunk = Vec::with_capacity(4 + type_and_data.len() + 4);
+        chunk.extend_from_slice(&(exif_tiff.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(&type_and_data);
+        chunk.extend_from_slice(&crc32(&type_and_data).to_be_bytes());
+
+        const IHDR_END: usize = 33; // PNG signature (8) + IHDR chunk (25).
+        let mut png = MINIMAL_PNG[..IHDR_END].to_vec();
+        png.extend_from_slice(&chunk);
+        png.extend_from_slice(&MINIMAL_PNG[IHDR_END..]);
+        png
+    }
 
     /// A loopback HTTP server that serves `body` with a `Content-Length`, like
     /// a plain media file host. Returns the port it is listening on.
@@ -3673,6 +3849,36 @@ mod tests {
             Some(IdleScreen::Clock),
             "the idle clock stays the current idle screen while a wallpaper rotates behind it"
         );
+        assert_eq!(
+            player.wallpaper_date_label(),
+            None,
+            "a wallpaper image with no EXIF capture-date metadata must show no date label"
+        );
+    }
+
+    /// A wallpaper photo that does carry a plausible EXIF `DateTimeOriginal`
+    /// must have it surfaced for idle-screen display under the clock (see
+    /// `idle_screen.rs`'s `clock_fg_ass`), read from the photo's own
+    /// metadata rather than any filesystem timestamp.
+    #[test]
+    fn idle_wallpaper_rotation_surfaces_the_photos_exif_capture_date() {
+        let player = headless_player();
+        let images = player.image_store();
+        let png = minimal_png_with_exif_date(b"2024:06:08 12:34:56");
+        let stored = images.store(&png, "image/png").expect("store test image");
+        assert!(images.set_wallpaper(&stored.id, true), "id must be found");
+
+        wait_until(
+            &player.mpv,
+            |mpv| !mpv.get_property::<bool>("idle-active").unwrap_or(true),
+            "the idle-screen rotation to load the tagged wallpaper image",
+        );
+
+        assert_eq!(
+            player.wallpaper_date_label(),
+            Some("June 8, 2024".to_string()),
+            "the photo's own EXIF DateTimeOriginal must be surfaced, not a file timestamp"
+        );
     }
 
     /// A fresh `Player` with no persisted settings must start on the
@@ -4357,6 +4563,204 @@ mod tests {
         let state = player.queue_state();
         assert!(state.items.is_empty(), "queue must be empty after clear");
         assert_eq!(state.current_index, None);
+    }
+
+    fn image_play(player: &Player, bytes: &[u8]) -> (crate::images::StoredImage, PlayMessage) {
+        let stored = player
+            .image_store()
+            .store(bytes, "image/png")
+            .expect("store test image");
+        let url = player
+            .image_store()
+            .file_url_for(&stored.id)
+            .expect("file url for stored image");
+        let play = PlayMessage {
+            url: Some(url),
+            container: Some("image/png".to_string()),
+            ..Default::default()
+        };
+        (stored, play)
+    }
+
+    /// Deleting an image that is not referenced by the queue at all must
+    /// remove it from the store and leave the queue completely untouched --
+    /// the common case (most stored images are wallpapers or past uploads,
+    /// never queued).
+    #[test]
+    fn delete_image_not_in_the_queue_leaves_the_queue_untouched() {
+        let player = headless_player();
+        let clip = PlayMessage {
+            url: Some("av://lavfi:testsrc=size=64x64:rate=10:duration=30".to_string()),
+            ..Default::default()
+        };
+        player.play(&clip).expect("play a clip");
+        let (unrelated, _unqueued_play) = image_play(&player, MINIMAL_PNG);
+
+        assert!(
+            player.delete_image(&unrelated.id).expect("delete"),
+            "a known id must report true"
+        );
+
+        assert!(player.image_store().get(&unrelated.id).is_none());
+        let state = player.queue_state();
+        assert_eq!(state.items.len(), 1, "the unrelated clip must still be queued");
+        assert_eq!(state.current_index, Some(0));
+    }
+
+    /// Deleting an unknown id is a no-op that reports `false`, not an error.
+    #[test]
+    fn delete_image_on_an_unknown_id_reports_not_found() {
+        let player = headless_player();
+        assert!(!player.delete_image("does-not-exist").expect("delete"));
+    }
+
+    /// Deleting the image behind the queue's *currently playing* item must
+    /// remove that broken entry and advance to whatever is now next --
+    /// exactly like an ordinary end-of-file auto-advance -- rather than
+    /// leaving a queue entry pointing at a file that no longer exists.
+    #[test]
+    fn deleting_the_currently_playing_images_entry_advances_to_the_next_item() {
+        let player = headless_player();
+        let (stored, image) = image_play(&player, MINIMAL_PNG);
+        let clip = PlayMessage {
+            url: Some("av://lavfi:testsrc=size=64x64:rate=10:duration=30".to_string()),
+            ..Default::default()
+        };
+        player.play(&image).expect("queue and play the image");
+        // Wait for the loading overlay to fully clear, not just mpv's own
+        // `idle-active` property: `Player::is_idle`'s doc comment notes a
+        // load still has its spinner up (and so still counts as idle, open
+        // to being superseded rather than queued behind) for a window after
+        // `idle-active` already flips -- the second `play` below needs the
+        // image to have genuinely settled as current first.
+        wait_until_loading_cleared(&player, "the image's loading overlay to clear");
+        player.play(&clip).expect("second play enqueues");
+        assert_eq!(player.queue_state().current_index, Some(0));
+
+        assert!(player.delete_image(&stored.id).expect("delete the playing image"));
+
+        wait_until(
+            &player.mpv,
+            |mpv| mpv.get_property::<f64>("time-pos").unwrap_or(0.0) > 0.05,
+            "the next queued clip to start playing",
+        );
+        let state = player.queue_state();
+        assert_eq!(state.items.len(), 1, "the broken image entry must be gone");
+        assert_eq!(
+            state.current_index,
+            Some(0),
+            "the clip must have become the queue's current item"
+        );
+        assert_eq!(
+            player.idle_screen(),
+            None,
+            "deleting the playing image must not fall back to the idle clock when a next item exists"
+        );
+    }
+
+    /// Same as above, but with nothing queued after the deleted image: the
+    /// daemon must fall back to the idle clock, same as auto-advance
+    /// finding no next item.
+    #[test]
+    fn deleting_the_only_queued_image_while_playing_returns_to_the_idle_clock() {
+        let player = headless_player();
+        let (stored, image) = image_play(&player, MINIMAL_PNG);
+        player.play(&image).expect("queue and play the image");
+        wait_until(
+            &player.mpv,
+            |mpv| !mpv.get_property::<bool>("idle-active").unwrap_or(true),
+            "mpv to load the image",
+        );
+
+        assert!(player.delete_image(&stored.id).expect("delete the playing image"));
+
+        wait_until_idle_screen(
+            &player,
+            Some(IdleScreen::Clock),
+            "idle clock after deleting the only queued (and playing) image",
+        );
+        let state = player.queue_state();
+        assert!(state.items.is_empty(), "the broken image entry must be gone");
+        assert_eq!(state.current_index, None);
+    }
+
+    /// The same image queued more than once (e.g. shared twice) must have
+    /// every one of its queue entries removed in one `delete_image` call,
+    /// not just the first match.
+    #[test]
+    fn delete_image_removes_every_queue_entry_that_references_it_not_just_one() {
+        let player = headless_player();
+        let clip = PlayMessage {
+            url: Some("av://lavfi:testsrc=size=64x64:rate=10:duration=30".to_string()),
+            ..Default::default()
+        };
+        player.play(&clip).expect("play a clip so the image only enqueues");
+        wait_until(
+            &player.mpv,
+            |mpv| mpv.get_property::<f64>("time-pos").unwrap_or(0.0) > 0.05,
+            "the clip to start playing",
+        );
+        let (stored, image) = image_play(&player, MINIMAL_PNG);
+        player.play(&image).expect("queue the image once");
+        player.play(&image).expect("queue the same image a second time");
+        assert_eq!(player.queue_state().items.len(), 3);
+
+        assert!(player.delete_image(&stored.id).expect("delete"));
+
+        let state = player.queue_state();
+        assert_eq!(
+            state.items.len(),
+            1,
+            "both queued copies of the deleted image must be gone"
+        );
+        assert_eq!(state.current_index, Some(0), "the playing clip stays current");
+    }
+
+    /// `delete_all_images` (the Wallpapers screen's "delete all" action)
+    /// must remove every stored image and clean up every queue entry that
+    /// played one directly, while leaving an unrelated queued item (and
+    /// playback) alone.
+    #[test]
+    fn delete_all_images_removes_every_image_and_cleans_the_queue() {
+        let player = headless_player();
+        let (_first_id, first_image) = image_play(&player, MINIMAL_PNG);
+        player.play(&first_image).expect("queue and play the first image");
+        // See the same wait in
+        // `deleting_the_currently_playing_images_entry_advances_to_the_next_item`:
+        // the second `play` below must not race the image's overlay still
+        // settling, or it could supersede instead of merely enqueueing.
+        wait_until_loading_cleared(&player, "the first image's loading overlay to clear");
+        let clip = PlayMessage {
+            url: Some("av://lavfi:testsrc=size=64x64:rate=10:duration=30".to_string()),
+            ..Default::default()
+        };
+        player.play(&clip).expect("clip enqueues behind the image");
+        let (_second_id, second_image) = image_play(&player, MINIMAL_PNG);
+        player.play(&second_image).expect("second image enqueues");
+        assert_eq!(player.queue_state().items.len(), 3);
+
+        player.delete_all_images().expect("delete all images");
+
+        assert!(
+            player.image_store().list().is_empty(),
+            "every stored image must be gone"
+        );
+        let state = player.queue_state();
+        assert_eq!(
+            state.items.len(),
+            1,
+            "only the unrelated clip must remain queued"
+        );
+        wait_until(
+            &player.mpv,
+            |mpv| mpv.get_property::<f64>("time-pos").unwrap_or(0.0) > 0.05,
+            "the remaining clip to start playing",
+        );
+        assert_eq!(
+            player.idle_screen(),
+            None,
+            "the surviving clip must have taken over as current"
+        );
     }
 
     /// A queued YouTube URL must eventually report a non-empty title,

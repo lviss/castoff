@@ -52,6 +52,13 @@ const CLOCK_FONT_SIZE: i64 = 178;
 const CLOCK_PADDING_X: i64 = 80;
 const CLOCK_PADDING_Y: i64 = 60;
 
+/// The wallpaper photo's capture-date label (see `photo_metadata.rs`), drawn
+/// as a second line below the clock when a wallpaper photo with valid EXIF
+/// capture-date metadata is showing -- a Chromecast-ambient-screen look.
+/// ~1/3 of the clock's own text size, per the captain's ask.
+const DATE_FONT_SIZE: i64 = CLOCK_FONT_SIZE / 3;
+const _: () = assert!(DATE_FONT_SIZE < CLOCK_FONT_SIZE);
+
 /// See `IdleScreenController`'s `on_eof` field.
 pub(crate) type OnEof = Arc<dyn Fn(&IdleScreenController) -> bool + Send + Sync>;
 
@@ -104,25 +111,34 @@ impl IdleScreen {
                 );
                 draw_ass(mpv, OSD_OVERLAY_BG_ID, &bg)
                     .map_err(|e| anyhow::anyhow!("osd-overlay (background) failed: {e:?}"))?;
-                draw_ass(mpv, OSD_OVERLAY_FG_ID, &clock_fg_ass(alpha, twenty_four_hour))
+                // No photo is showing behind the plain black backdrop, so
+                // there is never a capture-date label to draw here.
+                draw_ass(mpv, OSD_OVERLAY_FG_ID, &clock_fg_ass(alpha, twenty_four_hour, None))
                     .map_err(|e| anyhow::anyhow!("osd-overlay (foreground) failed: {e:?}"))
             }
         }
     }
 
-    /// Draw just the clock text, fully opaque, and clear the background rect
-    /// outright (`format="none"`, same as `IdleScreenController::hide`) so
-    /// whatever mpv is currently showing as the video frame -- an idle-screen
-    /// wallpaper image, see `settings::IdleSettings::picture_duration_secs`
-    /// -- shows through instead of being covered by the clock's own opaque
-    /// backdrop. The clock itself is drawn exactly as `render` draws it
-    /// otherwise; only the backdrop differs.
-    fn render_over_wallpaper(self, mpv: &Mpv, twenty_four_hour: bool) -> Result<()> {
+    /// Draw just the clock text (and, when `date_label` is `Some`, the
+    /// wallpaper photo's capture date below it), fully opaque, and clear the
+    /// background rect outright (`format="none"`, same as
+    /// `IdleScreenController::hide`) so whatever mpv is currently showing as
+    /// the video frame -- an idle-screen wallpaper image, see
+    /// `settings::IdleSettings::picture_duration_secs` -- shows through
+    /// instead of being covered by the clock's own opaque backdrop. The
+    /// clock itself is drawn exactly as `render` draws it otherwise; only
+    /// the backdrop (and the optional date line) differ.
+    fn render_over_wallpaper(
+        self,
+        mpv: &Mpv,
+        twenty_four_hour: bool,
+        date_label: Option<&str>,
+    ) -> Result<()> {
         match self {
             IdleScreen::Clock => {
                 mpv.command("osd-overlay", &[&OSD_OVERLAY_BG_ID.to_string(), "none", ""])
                     .map_err(|e| anyhow::anyhow!("osd-overlay (clear background) failed: {e:?}"))?;
-                draw_ass(mpv, OSD_OVERLAY_FG_ID, &clock_fg_ass(0, twenty_four_hour))
+                draw_ass(mpv, OSD_OVERLAY_FG_ID, &clock_fg_ass(0, twenty_four_hour, date_label))
                     .map_err(|e| anyhow::anyhow!("osd-overlay (foreground) failed: {e:?}"))
             }
         }
@@ -133,13 +149,21 @@ impl IdleScreen {
 /// (`\an3`) to the bottom-right of the canvas with `CLOCK_PADDING_X`/
 /// `CLOCK_PADDING_Y` margin, at `CLOCK_FONT_SIZE`, shared by
 /// `IdleScreen::render` and `render_over_wallpaper` so the two backdrops
-/// (opaque black vs. a wallpaper image) draw an identical clock.
-fn clock_fg_ass(alpha: u8, twenty_four_hour: bool) -> String {
+/// (opaque black vs. a wallpaper image) draw an identical clock. When
+/// `date_label` is `Some`, it is appended as a second, smaller
+/// (`DATE_FONT_SIZE`) line below the clock via ASS's `\N` line break -- still
+/// one `osd-overlay` event, so `\an3\pos` anchors the bottom-right corner of
+/// the whole two-line block (i.e. the date line's corner), which is what
+/// pushes the clock line up to make room rather than overlapping it.
+fn clock_fg_ass(alpha: u8, twenty_four_hour: bool, date_label: Option<&str>) -> String {
     let text = local_time_display(twenty_four_hour);
     let x = CANVAS_WIDTH - CLOCK_PADDING_X;
     let y = CANVAS_HEIGHT - CLOCK_PADDING_Y;
+    let date_line = date_label
+        .map(|date| format!("\\N{{\\fs{DATE_FONT_SIZE}}}{date}"))
+        .unwrap_or_default();
     format!(
-        "{{\\an3\\pos({x},{y})\\1c&HFFFFFF&\\1a&H{alpha:02X}\\fs{fs}\\bord0\\shad0}}{text}",
+        "{{\\an3\\pos({x},{y})\\1c&HFFFFFF&\\1a&H{alpha:02X}\\fs{fs}\\bord0\\shad0}}{text}{date_line}",
         fs = CLOCK_FONT_SIZE,
     )
 }
@@ -198,6 +222,11 @@ struct State {
     /// `show`, so idling picks a first wallpaper promptly rather than waiting
     /// a full interval.
     last_wallpaper_change: Option<Instant>,
+    /// The current wallpaper image's capture-date label (see
+    /// `photo_metadata::capture_date_label`), computed once per rotation in
+    /// `maybe_rotate_wallpaper` rather than on every ~1s redraw tick. `None`
+    /// when the image has no plausible EXIF capture date to show.
+    wallpaper_date_label: Option<String>,
 }
 
 /// Owns idle-screen state for one `Player`: which screen (if any) is
@@ -280,6 +309,16 @@ impl IdleScreenController {
         self.state.lock().unwrap().current
     }
 
+    /// The current wallpaper image's capture-date label (see
+    /// `photo_metadata::capture_date_label`), or `None` while no wallpaper
+    /// photo is showing or it had no plausible EXIF capture date. Not read
+    /// by the daemon itself; exists so tests can observe this without
+    /// rendered pixels (mpv's OSD has no overlay-content read-back).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn wallpaper_date_label(&self) -> Option<String> {
+        self.state.lock().unwrap().wallpaper_date_label.clone()
+    }
+
     /// Render `screen` at a fraction of full opacity without changing which
     /// screen is current or starting the refresh timer. `Player` uses this to
     /// fade the idle clock in on a Stop or a failed load: the clock is itself
@@ -302,6 +341,7 @@ impl IdleScreenController {
             // rotation interval (see `State::last_wallpaper_change`).
             state.wallpaper_active = false;
             state.last_wallpaper_change = None;
+            state.wallpaper_date_label = None;
             state.generation
         };
 
@@ -333,11 +373,12 @@ impl IdleScreenController {
                 // drops and re-takes the state lock around the `operation`
                 // lock/`loadfile`: a real `Play`/`Stop` could have taken over
                 // in that window, and this redraw must not land on top of it.
-                let (still_current, on_wallpaper) = {
+                let (still_current, on_wallpaper, date_label) = {
                     let state = state.lock().unwrap();
                     (
                         state.generation == generation && state.current == Some(screen),
                         state.wallpaper_active,
+                        state.wallpaper_date_label.clone(),
                     )
                 };
                 if !still_current {
@@ -345,7 +386,7 @@ impl IdleScreenController {
                 }
                 let twenty_four_hour = settings.get().twenty_four_hour;
                 let _ = if on_wallpaper {
-                    screen.render_over_wallpaper(&mpv, twenty_four_hour)
+                    screen.render_over_wallpaper(&mpv, twenty_four_hour, date_label.as_deref())
                 } else {
                     screen.render(&mpv, 255, twenty_four_hour)
                 };
@@ -465,7 +506,7 @@ fn maybe_rotate_wallpaper(
     let Some(path) = tick() else {
         return;
     };
-    let Some(path) = path.to_str() else {
+    let Some(path_str) = path.to_str() else {
         return;
     };
     let _operation = operation.lock().unwrap();
@@ -473,17 +514,42 @@ fn maybe_rotate_wallpaper(
         let state = state.lock().unwrap();
         state.generation == generation && state.current == Some(screen)
     };
-    if !still_current || mpv.command("loadfile", &[path, "replace"]).is_err() {
+    if !still_current || mpv.command("loadfile", &[path_str, "replace"]).is_err() {
         return;
     }
+    // Read once per rotation (not on every ~1s redraw tick) -- see
+    // `State::wallpaper_date_label`.
+    let date_label = crate::photo_metadata::capture_date_label(&path);
     let mut state = state.lock().unwrap();
     state.wallpaper_active = true;
     state.last_wallpaper_change = Some(Instant::now());
+    state.wallpaper_date_label = date_label;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a date label, the clock is drawn as a single ASS line -- no
+    /// `\N` line break and no second, smaller `\fs` override.
+    #[test]
+    fn clock_fg_ass_without_a_date_label_has_no_second_line() {
+        let ass = clock_fg_ass(0, true, None);
+        assert!(!ass.contains("\\N"), "no line break without a date label: {ass}");
+    }
+
+    /// With a date label, it is appended as a second ASS line below the
+    /// clock (`\N`), at `DATE_FONT_SIZE` (~1/3 of `CLOCK_FONT_SIZE`, the
+    /// captain's ask) rather than the clock's own `CLOCK_FONT_SIZE`.
+    #[test]
+    fn clock_fg_ass_with_a_date_label_draws_it_smaller_on_a_second_line() {
+        let ass = clock_fg_ass(0, true, Some("June 8, 2024"));
+        assert!(ass.contains("\\N"), "date must start on a new ASS line: {ass}");
+        assert!(
+            ass.contains(&format!("\\fs{DATE_FONT_SIZE}}}June 8, 2024")),
+            "date line must switch to the smaller font size: {ass}"
+        );
+    }
 
     /// 24-hour format must be exactly `HH:MM` (zero-padded, no AM/PM suffix,
     /// hour 00-23) -- `settings::IdleSettings::twenty_four_hour = true`'s

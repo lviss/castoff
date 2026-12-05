@@ -3,6 +3,7 @@ mod idle_screen;
 mod images;
 mod metadata;
 mod overlay;
+mod photo_metadata;
 mod player;
 mod queue;
 mod settings;
@@ -105,7 +106,8 @@ async fn main() -> Result<()> {
     // Own background thread, independent of the FCast TCP server above (see
     // `upload.rs`'s doc comment for why images travel over their own HTTP
     // port rather than a chunked FCast frame extension).
-    upload::spawn(player.image_store(), image_port)?;
+    let deletion = Arc::clone(&player) as Arc<dyn player::ImageDeletion>;
+    upload::spawn(player.image_store(), deletion, image_port)?;
 
     let listener = TcpListener::bind(addr).await?;
     info!(%addr, "FCast control server listening");
