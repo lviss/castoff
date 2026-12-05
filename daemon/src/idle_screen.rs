@@ -18,15 +18,11 @@ use anyhow::Result;
 use libmpv2::events::{Event, PropertyData};
 use libmpv2::{Format, Mpv};
 
+use crate::settings::SettingsStore;
+
 /// `mpv_observe_property` id used for the end-of-file watch. Only one
 /// property is ever observed on a given `Mpv`, so any id works.
 const EOF_WATCH_ID: u64 = 1;
-
-/// How often the idle-screen wallpaper rotates to a new tagged image (see
-/// `images.rs`'s `ImageStore::pick_next_wallpaper` and the `on_wallpaper_tick`
-/// callback below). A single named constant rather than a literal so a future
-/// "configurable interval" follow-up only needs to change this one place.
-pub(crate) const WALLPAPER_ROTATION_INTERVAL: Duration = Duration::from_secs(60);
 
 /// `osd-overlay` id the currently-shown idle screen's background rect draws
 /// into. Only one idle screen is ever shown at a time, so every variant
@@ -94,8 +90,9 @@ impl IdleScreen {
     /// (an ASS overlay), rather than a second rendering stack or a second
     /// Cage-visible client. `opacity` is 0 (invisible) to 255 (fully opaque),
     /// applied to both the background and the content so the screen can be
-    /// faded in without a separate cover layer.
-    fn render(self, mpv: &Mpv, opacity: u8) -> Result<()> {
+    /// faded in without a separate cover layer. `twenty_four_hour` selects
+    /// the clock's display format (see `settings::IdleSettings`).
+    fn render(self, mpv: &Mpv, opacity: u8, twenty_four_hour: bool) -> Result<()> {
         match self {
             IdleScreen::Clock => {
                 // ASS alpha is inverted from opacity: 00 is opaque, FF is
@@ -116,7 +113,7 @@ impl IdleScreen {
                     .map_err(|e| anyhow::anyhow!("osd-overlay (background) failed: {e:?}"))?;
                 // No photo is showing behind the plain black backdrop, so
                 // there is never a capture-date label to draw here.
-                draw_ass(mpv, OSD_OVERLAY_FG_ID, &clock_fg_ass(alpha, None))
+                draw_ass(mpv, OSD_OVERLAY_FG_ID, &clock_fg_ass(alpha, twenty_four_hour, None))
                     .map_err(|e| anyhow::anyhow!("osd-overlay (foreground) failed: {e:?}"))
             }
         }
@@ -127,16 +124,21 @@ impl IdleScreen {
     /// background rect outright (`format="none"`, same as
     /// `IdleScreenController::hide`) so whatever mpv is currently showing as
     /// the video frame -- an idle-screen wallpaper image, see
-    /// `WALLPAPER_ROTATION_INTERVAL` -- shows through instead of being
-    /// covered by the clock's own opaque backdrop. The clock itself is drawn
-    /// exactly as `render` draws it otherwise; only the backdrop (and the
-    /// optional date line) differ.
-    fn render_over_wallpaper(self, mpv: &Mpv, date_label: Option<&str>) -> Result<()> {
+    /// `settings::IdleSettings::picture_duration_secs` -- shows through
+    /// instead of being covered by the clock's own opaque backdrop. The
+    /// clock itself is drawn exactly as `render` draws it otherwise; only
+    /// the backdrop (and the optional date line) differ.
+    fn render_over_wallpaper(
+        self,
+        mpv: &Mpv,
+        twenty_four_hour: bool,
+        date_label: Option<&str>,
+    ) -> Result<()> {
         match self {
             IdleScreen::Clock => {
                 mpv.command("osd-overlay", &[&OSD_OVERLAY_BG_ID.to_string(), "none", ""])
                     .map_err(|e| anyhow::anyhow!("osd-overlay (clear background) failed: {e:?}"))?;
-                draw_ass(mpv, OSD_OVERLAY_FG_ID, &clock_fg_ass(0, date_label))
+                draw_ass(mpv, OSD_OVERLAY_FG_ID, &clock_fg_ass(0, twenty_four_hour, date_label))
                     .map_err(|e| anyhow::anyhow!("osd-overlay (foreground) failed: {e:?}"))
             }
         }
@@ -153,8 +155,8 @@ impl IdleScreen {
 /// one `osd-overlay` event, so `\an3\pos` anchors the bottom-right corner of
 /// the whole two-line block (i.e. the date line's corner), which is what
 /// pushes the clock line up to make room rather than overlapping it.
-fn clock_fg_ass(alpha: u8, date_label: Option<&str>) -> String {
-    let text = local_time_hh_mm();
+fn clock_fg_ass(alpha: u8, twenty_four_hour: bool, date_label: Option<&str>) -> String {
+    let text = local_time_display(twenty_four_hour);
     let x = CANVAS_WIDTH - CLOCK_PADDING_X;
     let y = CANVAS_HEIGHT - CLOCK_PADDING_Y;
     let date_line = date_label
@@ -179,7 +181,10 @@ fn draw_ass(mpv: &Mpv, id: i64, ass: &str) -> std::result::Result<(), libmpv2::E
     )
 }
 
-fn local_time_hh_mm() -> String {
+/// The idle clock's text, in either 24-hour (`HH:MM`) or 12-hour (`H:MM AM`/
+/// `H:MM PM`) format depending on `twenty_four_hour`
+/// (`settings::IdleSettings::twenty_four_hour`).
+fn local_time_display(twenty_four_hour: bool) -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -187,7 +192,16 @@ fn local_time_hh_mm() -> String {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: `tm` is a plain-old-data struct `localtime_r` fully populates.
     unsafe { libc::localtime_r(&secs, &mut tm) };
-    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+    if twenty_four_hour {
+        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+    } else {
+        let hour12 = match tm.tm_hour % 12 {
+            0 => 12,
+            h => h,
+        };
+        let suffix = if tm.tm_hour < 12 { "AM" } else { "PM" };
+        format!("{hour12}:{:02} {suffix}", tm.tm_min)
+    }
 }
 
 #[derive(Default)]
@@ -203,9 +217,10 @@ struct State {
     /// `Idle` to FCast clients (see `IdleScreenController::is_wallpaper_active`).
     wallpaper_active: bool,
     /// When the wallpaper was last rotated, so the refresh thread knows when
-    /// `WALLPAPER_ROTATION_INTERVAL` has elapsed. `None` means "never, rotate
-    /// on the next opportunity" -- reset by every fresh `show`, so idling
-    /// picks a first wallpaper promptly rather than waiting a full interval.
+    /// `settings::IdleSettings::picture_duration_secs` has elapsed. `None`
+    /// means "never, rotate on the next opportunity" -- reset by every fresh
+    /// `show`, so idling picks a first wallpaper promptly rather than waiting
+    /// a full interval.
     last_wallpaper_change: Option<Instant>,
     /// The current wallpaper image's capture-date label (see
     /// `photo_metadata::capture_date_label`), computed once per rotation in
@@ -247,12 +262,17 @@ pub(crate) struct IdleScreenController {
     on_eof: Option<OnEof>,
     /// Picks the next wallpaper image to rotate to (see
     /// `images.rs`'s `ImageStore::pick_next_wallpaper`), called by the
-    /// existing Clock refresh thread on `WALLPAPER_ROTATION_INTERVAL`.
+    /// existing Clock refresh thread once
+    /// `settings::IdleSettings::picture_duration_secs` has elapsed.
     /// `None` (the callback itself, or its `Some(())` return) means "nothing
     /// tagged," in which case the refresh thread leaves today's plain black
     /// backdrop alone -- unset entirely in the same test constructors that
     /// pass no `on_eof`.
     on_wallpaper_tick: Option<OnWallpaperTick>,
+    /// Current clock format and wallpaper-rotation interval, read live on
+    /// every redraw -- see `settings::SettingsStore`'s doc comment for why a
+    /// remote change needs no restart.
+    settings: SettingsStore,
 }
 
 impl IdleScreenController {
@@ -262,6 +282,7 @@ impl IdleScreenController {
         on_change: Option<OnChange>,
         on_eof: Option<OnEof>,
         on_wallpaper_tick: Option<OnWallpaperTick>,
+        settings: SettingsStore,
     ) -> Self {
         Self {
             mpv,
@@ -270,6 +291,7 @@ impl IdleScreenController {
             on_change,
             on_eof,
             on_wallpaper_tick,
+            settings,
         }
     }
 
@@ -304,11 +326,11 @@ impl IdleScreenController {
     /// cannot reveal it -- fading its own alpha in is the crossfade. The
     /// caller must not use this while `show`'s refresh thread is running.
     pub(crate) fn render_at(&self, screen: IdleScreen, opacity: u8) -> Result<()> {
-        screen.render(&self.mpv, opacity)
+        screen.render(&self.mpv, opacity, self.settings.get().twenty_four_hour)
     }
 
     pub(crate) fn show(&self, screen: IdleScreen) -> Result<()> {
-        screen.render(&self.mpv, 255)?;
+        screen.render(&self.mpv, 255, self.settings.get().twenty_four_hour)?;
 
         let generation = {
             let mut state = self.state.lock().unwrap();
@@ -316,7 +338,7 @@ impl IdleScreenController {
             state.generation += 1;
             // A fresh idle period starts on the plain backdrop and is free
             // to pick a wallpaper right away rather than waiting a full
-            // `WALLPAPER_ROTATION_INTERVAL` (see `State::last_wallpaper_change`).
+            // rotation interval (see `State::last_wallpaper_change`).
             state.wallpaper_active = false;
             state.last_wallpaper_change = None;
             state.wallpaper_date_label = None;
@@ -328,6 +350,7 @@ impl IdleScreenController {
             let state = Arc::clone(&self.state);
             let operation = Arc::clone(&self.operation);
             let on_wallpaper_tick = self.on_wallpaper_tick.clone();
+            let settings = self.settings.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(interval);
                 let still_current = {
@@ -344,6 +367,7 @@ impl IdleScreenController {
                     generation,
                     screen,
                     on_wallpaper_tick.as_ref(),
+                    &settings,
                 );
                 // Re-check after `maybe_rotate_wallpaper`, which briefly
                 // drops and re-takes the state lock around the `operation`
@@ -360,10 +384,11 @@ impl IdleScreenController {
                 if !still_current {
                     return;
                 }
+                let twenty_four_hour = settings.get().twenty_four_hour;
                 let _ = if on_wallpaper {
-                    screen.render_over_wallpaper(&mpv, date_label.as_deref())
+                    screen.render_over_wallpaper(&mpv, twenty_four_hour, date_label.as_deref())
                 } else {
-                    screen.render(&mpv, 255)
+                    screen.render(&mpv, 255, twenty_four_hour)
                 };
             });
         }
@@ -443,12 +468,12 @@ impl IdleScreenController {
 }
 
 /// Called from the Clock refresh thread on every ~1s tick: rotates to a new
-/// wallpaper image once `WALLPAPER_ROTATION_INTERVAL` has elapsed since the
-/// last one (or immediately, the first time this idle period ticks -- see
-/// `State::last_wallpaper_change`), leaving mpv and `State` untouched
-/// otherwise. The caller re-reads `State` itself afterward to decide what to
-/// draw, rather than trusting a return value here, since this can also leave
-/// `wallpaper_active` at whatever it already was.
+/// wallpaper image once `settings::IdleSettings::picture_duration_secs` has
+/// elapsed since the last one (or immediately, the first time this idle
+/// period ticks -- see `State::last_wallpaper_change`), leaving mpv and
+/// `State` untouched otherwise. The caller re-reads `State` itself afterward
+/// to decide what to draw, rather than trusting a return value here, since
+/// this can also leave `wallpaper_active` at whatever it already was.
 ///
 /// Takes the `operation` lock (see `IdleScreenController::operation`) around
 /// its own `loadfile` and re-checks `generation`/`current` under that lock
@@ -463,15 +488,17 @@ fn maybe_rotate_wallpaper(
     generation: u64,
     screen: IdleScreen,
     on_wallpaper_tick: Option<&OnWallpaperTick>,
+    settings: &SettingsStore,
 ) {
     let Some(tick) = on_wallpaper_tick else {
         return;
     };
+    let rotation_interval = Duration::from_secs(settings.get().picture_duration_secs as u64);
     let due = {
         let state = state.lock().unwrap();
         state
             .last_wallpaper_change
-            .is_none_or(|t| t.elapsed() >= WALLPAPER_ROTATION_INTERVAL)
+            .is_none_or(|t| t.elapsed() >= rotation_interval)
     };
     if !due {
         return;
@@ -507,7 +534,7 @@ mod tests {
     /// `\N` line break and no second, smaller `\fs` override.
     #[test]
     fn clock_fg_ass_without_a_date_label_has_no_second_line() {
-        let ass = clock_fg_ass(0, None);
+        let ass = clock_fg_ass(0, true, None);
         assert!(!ass.contains("\\N"), "no line break without a date label: {ass}");
     }
 
@@ -516,11 +543,45 @@ mod tests {
     /// captain's ask) rather than the clock's own `CLOCK_FONT_SIZE`.
     #[test]
     fn clock_fg_ass_with_a_date_label_draws_it_smaller_on_a_second_line() {
-        let ass = clock_fg_ass(0, Some("June 8, 2024"));
+        let ass = clock_fg_ass(0, true, Some("June 8, 2024"));
         assert!(ass.contains("\\N"), "date must start on a new ASS line: {ass}");
         assert!(
             ass.contains(&format!("\\fs{DATE_FONT_SIZE}}}June 8, 2024")),
             "date line must switch to the smaller font size: {ass}"
+        );
+    }
+
+    /// 24-hour format must be exactly `HH:MM` (zero-padded, no AM/PM suffix,
+    /// hour 00-23) -- `settings::IdleSettings::twenty_four_hour = true`'s
+    /// contract.
+    #[test]
+    fn twenty_four_hour_format_is_hh_mm_with_no_suffix() {
+        let text = local_time_display(true);
+        let (hour, minute) = text.split_once(':').expect("HH:MM must contain a colon");
+        assert_eq!(hour.len(), 2, "hour must be zero-padded to two digits");
+        assert_eq!(minute.len(), 2, "minute must be zero-padded to two digits");
+        let hour: u32 = hour.parse().expect("hour must be numeric");
+        assert!(hour <= 23, "24-hour format's hour must be 0-23, got {hour}");
+    }
+
+    /// 12-hour format must end in an AM/PM suffix with an hour in 1-12
+    /// (never 0) -- `settings::IdleSettings::twenty_four_hour = false`'s
+    /// contract.
+    #[test]
+    fn twelve_hour_format_has_an_am_pm_suffix_and_an_hour_from_one_to_twelve() {
+        let text = local_time_display(false);
+        let (time, suffix) = text
+            .rsplit_once(' ')
+            .expect("12-hour format must have a space before AM/PM");
+        assert!(
+            suffix == "AM" || suffix == "PM",
+            "suffix must be AM or PM, got {suffix:?}"
+        );
+        let (hour, _minute) = time.split_once(':').expect("H:MM must contain a colon");
+        let hour: u32 = hour.parse().expect("hour must be numeric");
+        assert!(
+            (1..=12).contains(&hour),
+            "12-hour format's hour must be 1-12, got {hour}"
         );
     }
 }
