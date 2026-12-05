@@ -1713,8 +1713,21 @@ fn spawn_async_event_watcher(
     status_tx: watch::Sender<PlaybackUpdateMessage>,
     queue: QueueHandles,
 ) -> Result<std::thread::JoinHandle<()>> {
+    // `None`, not `Some("castoff-event-watcher")`: libmpv2 6.0.0's
+    // `create_client` passes `CString::new(name)?.as_ptr()` straight into the
+    // FFI call -- the `CString` is a temporary, dropped (freed) at the end of
+    // that statement, before `mpv_create_client` ever reads through the
+    // pointer it was just handed. Confirmed via `valgrind` memcheck as a real
+    // use-after-free inside mpv's own `mp_new_client` (an `strlen` on already
+    // -freed memory), not a hypothetical: this is the actual root cause of
+    // this project's long-standing intermittent SIGSEGV (see AGENTS.md) --
+    // the corrupted read there was heap-adjacent to, and ultimately
+    // corrupted, state a *later* `enable_event` call crashed dereferencing.
+    // `None` takes the FFI call's own `ptr::null()` branch instead, which
+    // this bug cannot reach; the name was cosmetic (only used in mpv's own
+    // logs), so losing it costs nothing here.
     let events = mpv
-        .create_client(Some("castoff-event-watcher"))
+        .create_client(None)
         .map_err(|e| anyhow::anyhow!("failed to create mpv event client: {e:?}"))?;
     // A fresh client doesn't necessarily have these enabled; ask explicitly
     // for the ones this watcher depends on.
@@ -1900,8 +1913,10 @@ fn spawn_lifecycle_watcher(
     webpage: Arc<WebpageController>,
     status_tx: watch::Sender<PlaybackUpdateMessage>,
 ) -> Result<std::thread::JoinHandle<()>> {
+    // `None`: see `spawn_async_event_watcher`'s `create_client` call for why
+    // -- the same libmpv2 `create_client` use-after-free applies here too.
     let events = mpv
-        .create_client(Some("castoff-lifecycle"))
+        .create_client(None)
         .map_err(|e| anyhow::anyhow!("failed to create mpv lifecycle client: {e:?}"))?;
     // A fresh client doesn't necessarily have these enabled; ask explicitly
     // for the two this watcher depends on.

@@ -20,54 +20,52 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   with `curl: (22) ... 403` on a `crate-*.tar.gz.drv`, just retry the same `nix build` — it
   resumes from whatever already fetched successfully and has always succeeded within a few
   retries. This is a `crates.io`-side bot-mitigation quirk, not a broken lockfile.
-- The unit-test binary (`--release`) has repeatedly been seen to die with a bare `SIGSEGV`; every
-  occurrence investigated so far turned out to be a real, reproducible defect, not sandbox
-  flakiness to retry past -- see `daemon/.cargo/config.toml` and `player.rs`'s `headless_mpv` doc
-  comment for six concurrency hazards found and fixed so far (a fontconfig race; real mpv/ffmpeg
-  cores alive concurrently; a test-only background thread -- `spawn_metadata_lookup` -- left
-  unjoined and racing a later test's real mpv core; background watcher threads that never observed
-  mpv's `Event::Shutdown`; and, found in a later investigation (2026-12-02/03), two more
-  per-`Player` background threads with the same untracked-and-never-joined shape --
+- The unit-test binary (`--release`) had repeatedly been seen to die with a bare `SIGSEGV`
+  (resolved 2026-12-03; keep this entry in case of a regression or a new, different occurrence --
+  do not assume a future SIGSEGV here is already explained by this history without confirming the
+  backtrace actually matches). Six real concurrency/memory-safety hazards were found and fixed
+  across two investigations: a fontconfig race; real mpv/ffmpeg cores alive concurrently; a
+  test-only background thread -- `spawn_metadata_lookup` -- left unjoined and racing a later
+  test's real mpv core; background watcher threads that never observed mpv's `Event::Shutdown`;
   `IdleScreenController`'s ~1s idle-clock refresh thread and `PlaybackOverlay`'s loading-spinner
-  thread, each previously discarding its `JoinHandle` and exiting only on its own generation
-  changing, never on shutdown -- fixed the same way: `shutdown_refresh_threads`/
-  `shutdown_spinner_threads` stop and join them, called from the test-only `Player::Drop` before it
-  sends mpv's `quit` command and joins the watcher threads). **None of these six fixes eliminates
-  the crash on its own.** The 2026-12-02/03 investigation captured live `gdb` backtraces (something
-  no prior pass had): every occurrence is `SIGSEGV` inside `pthread_mutex_lock`, reached via a
-  *new* test's `headless_mpv()` -> `Player::build` -> `enable_event` -> `mpv_request_event` --
-  i.e. a fresh core's own initialization corrupting on its first real libmpv call, not an
-  in-progress operation on an old one. It reproduces at the same ~50-60% rate running *only*
-  `player::` tests (`main.rs`'s `#[tokio::test]`s are not a factor) and persists through -- in
-  addition to the two fixes above -- two further attempts at forcing full core teardown before the
-  next test's core is created: a direct `mpv_terminate_destroy` FFI call on the main handle (`pub`
-  on `libmpv2::Mpv::ctx` for exactly this), which additionally *deadlocked* under
-  `concurrent_plays_leave_mpv_on_the_last_submitted_load`'s heavy concurrent command churn when
-  called before the existing `quit`+join-watchers step (this thread stuck in mpv's
-  `mp_destroy_client`/`pthread_cond_destroy`, the core thread stuck taking the same lock in
-  `mp_client_broadcast_event`, confirmed live, neither progressing -- do not reintroduce this call
-  in that position); and, called safely *after* that step instead (no deadlock), polling
-  `/proc/self/task` for mpv's own named internal threads (`vo`/`worker`/`lua/*`/`demux`/`opener`/
-  `core`) to disappear before proceeding, up to a 10s deadline -- which still did not prevent the
-  crash, and on at least one capture the crashing core's predecessor's `core`+`lua/*` threads were
-  *not even present* in the same `thread apply all bt full` dump, ruling out "an old core's threads
-  still running" as the proximate cause of *that* occurrence specifically. Both attempts were
-  reverted; neither is in the tree. Measured (2026-09-19) at roughly 12-20% of runs on plain
-  `cargo test --release` outside the sandbox, but a much higher ~40-57% inside the actual
-  `nix build` sandboxed `checkPhase`; the 2026-12-02/03 session's own gdb-overhead runs landed in
-  that same ~40-57% range, consistent with *something about slower/more-perturbed scheduling*
-  widening whatever window this race (or corruption) depends on, which would also explain the
-  original sandbox-vs-plain gap -- a real lead, not yet confirmed. Do not treat a future SIGSEGV
-  here as already-explained by this history -- root-cause it, and expect it to reproduce more
-  reliably by running several `nix build --rebuild` attempts (or `nix develop -c cargo test
-  --release` in a loop, faster to iterate) than by trusting a single run either way; a live `gdb`
-  backtrace (`run` under gdb, or attach and send the gdb process itself `SIGINT` once hung/stuck to
-  get a prompt back inside a `-batch` script -- plain `ptrace`-attach to an already-running process
-  is refused in this sandbox) is far more informative than the signal alone. Note also that this
-  repo's CI (`.github/workflows/ci.yml`) retries its whole `nix flake check` step up to 5 times on
-  *any* failure (originally to ride out the `crates.io` 403 above), so an intermittent SIGSEGV at
-  even a moderate per-run rate can pass CI by sheer retry odds while still failing a plain local
-  `nix build`; a CI-green PR is not proof a flaky crash like this is absent.
+  thread, each an untracked, never-joined background thread that only exited on its own generation
+  changing, never on shutdown (fixed by `shutdown_refresh_threads`/`shutdown_spinner_threads`,
+  called from the test-only `Player::Drop` before it sends mpv's `quit` command and joins the
+  watcher threads -- see `player.rs`'s `headless_mpv` doc comment for all of the above). **None of
+  those six fixes was the actual root cause.** It was `libmpv2` 6.0.0's own `create_client`: `let
+  mpv_handle = ... mpv_create_client(self.ctx.as_ptr(), CString::new(name)?.as_ptr(), ...)` passes
+  a pointer into a `CString` *temporary* that is dropped (freed) at the end of that statement,
+  before the FFI call mpv makes with it (`mp_new_client`'s own `snprintf`/`strlen` on the name)
+  ever runs -- a textbook Rust FFI dangling-pointer bug, confirmed directly by running the test
+  binary under `valgrind --tool=memcheck --track-origins=yes` (`nix shell nixpkgs#valgrind`; no
+  rebuild of mpv/ffmpeg or a nightly/ASan toolchain needed -- memcheck intercepts malloc/free
+  process-wide, including calls made from inside `libmpv.so`), which reported an exact "invalid
+  read ... 0 bytes inside a block of size 22 free'd" at `strlen`, inside `mp_new_client`, inside
+  `mpv_create_client`, inside `libmpv2::mpv::Mpv::create_client` -- not a timing race at all, a
+  deterministic use-after-free every single time this code path ran. `player.rs`'s two
+  `create_client` call sites (`spawn_async_event_watcher`, `spawn_lifecycle_watcher`) both passed
+  `Some("castoff-event-watcher"/"castoff-lifecycle")` for exactly this -- cosmetic -- reason; fixed
+  by passing `None` instead, which takes that function's own `ptr::null()` branch and never
+  constructs the doomed `CString` at all. The corrupted read there was heap-adjacent to, and
+  apparently sometimes corrupted, allocator state a *later*, unrelated `Mpv::enable_event` call
+  then crashed dereferencing (`SIGSEGV` inside `pthread_mutex_lock`, reached via a fresh test's
+  `headless_mpv()` -> `Player::build` -> `enable_event` -> `mpv_request_event`) -- which is why
+  every captured crash backtrace pointed at `enable_event`, a red herring one investigation chased
+  at length (see the four distinct hazard categories AGENTS.md used to list separately for watcher
+  threads/core-teardown timing -- all real, independently-worth-fixing bugs, none of which were
+  *this* bug) before a live `valgrind` run on the actual allocation path settled it. Re-running the
+  full `player::` test module under `valgrind` after this fix came back with zero memory errors
+  across all 55 tests (one unrelated, pre-existing timing-sensitive test failed only under
+  valgrind's ~10-50x slowdown and passes natively -- not a regression). If a `SIGSEGV`-shaped test
+  failure ever returns, `valgrind --tool=memcheck --track-origins=yes` on the narrowest test
+  selection that reproduces it (`--test-threads=1 <module>::` selects a subset) is the single most
+  useful tool available here -- far more conclusive than a `gdb` backtrace of the crash site alone,
+  since (as this bug showed) the crash site and the actual corrupting write/free can be in
+  completely different, unrelated-looking functions. Note also that this repo's CI
+  (`.github/workflows/ci.yml`) retries its whole `nix flake check` step up to 5 times on *any*
+  failure (originally to ride out the `crates.io` 403 above), so an intermittent SIGSEGV at even a
+  moderate per-run rate can pass CI by sheer retry odds while still failing a plain local
+  `nix build`; a CI-green PR was never proof a flaky crash like this was absent.
 - `nix build`/`nix flake check` see only *git-tracked* files (via the flake's `self` source
   filter) — a new source file left untracked compiles fine under a plain `cargo build` in
   `nix develop` but fails the flake build with a "file not found for module" error. `git add` new
