@@ -791,6 +791,15 @@ impl Player {
         self.idle.current()
     }
 
+    /// The currently-rotated idle-screen wallpaper's capture-date label (see
+    /// `idle_screen::IdleScreenController::wallpaper_date_label`), or `None`
+    /// while no wallpaper photo is showing or it had no plausible EXIF
+    /// capture date.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn wallpaper_date_label(&self) -> Option<String> {
+        self.idle.wallpaper_date_label()
+    }
+
     /// Whether a web page is currently displayed by the browser engine.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn webpage_active(&self) -> bool {
@@ -2379,6 +2388,49 @@ mod tests {
         0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     ];
 
+    /// A CRC-32 (the IEEE 802.3/zlib/PNG polynomial), needed to hand-build a
+    /// PNG chunk for `minimal_png_with_exif_date`'s inserted `eXIf` chunk --
+    /// not worth a dependency for one test fixture.
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    /// `MINIMAL_PNG` with a real EXIF `DateTimeOriginal` of `date` embedded
+    /// in PNG's own `eXIf` ancillary chunk (inserted right after `IHDR`,
+    /// before `IDAT` -- `exif::Reader` reads PNG's `eXIf` chunk directly, see
+    /// `photo_metadata.rs`'s doc comment). Still the exact same decodable 1x1
+    /// pixel stream as `MINIMAL_PNG`, so mpv's real `idle-active` transition
+    /// used to detect wallpaper rotation below stays just as deterministic
+    /// as the plain-`MINIMAL_PNG` rotation test's.
+    fn minimal_png_with_exif_date(date: &[u8; 19]) -> Vec<u8> {
+        let exif_tiff =
+            crate::photo_metadata::build_tiff_with_date_field(0x9003 /* DateTimeOriginal */, date);
+        let mut type_and_data = Vec::with_capacity(4 + exif_tiff.len());
+        type_and_data.extend_from_slice(b"eXIf");
+        type_and_data.extend_from_slice(&exif_tiff);
+        let mut chunk = Vec::with_capacity(4 + type_and_data.len() + 4);
+        chunk.extend_from_slice(&(exif_tiff.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(&type_and_data);
+        chunk.extend_from_slice(&crc32(&type_and_data).to_be_bytes());
+
+        const IHDR_END: usize = 33; // PNG signature (8) + IHDR chunk (25).
+        let mut png = MINIMAL_PNG[..IHDR_END].to_vec();
+        png.extend_from_slice(&chunk);
+        png.extend_from_slice(&MINIMAL_PNG[IHDR_END..]);
+        png
+    }
+
     /// A loopback HTTP server that serves `body` with a `Content-Length`, like
     /// a plain media file host. Returns the port it is listening on.
     fn serve_media(body: Vec<u8>) -> u16 {
@@ -3746,6 +3798,36 @@ mod tests {
             player.idle_screen(),
             Some(IdleScreen::Clock),
             "the idle clock stays the current idle screen while a wallpaper rotates behind it"
+        );
+        assert_eq!(
+            player.wallpaper_date_label(),
+            None,
+            "a wallpaper image with no EXIF capture-date metadata must show no date label"
+        );
+    }
+
+    /// A wallpaper photo that does carry a plausible EXIF `DateTimeOriginal`
+    /// must have it surfaced for idle-screen display under the clock (see
+    /// `idle_screen.rs`'s `clock_fg_ass`), read from the photo's own
+    /// metadata rather than any filesystem timestamp.
+    #[test]
+    fn idle_wallpaper_rotation_surfaces_the_photos_exif_capture_date() {
+        let player = headless_player();
+        let images = player.image_store();
+        let png = minimal_png_with_exif_date(b"2024:06:08 12:34:56");
+        let stored = images.store(&png, "image/png").expect("store test image");
+        assert!(images.set_wallpaper(&stored.id, true), "id must be found");
+
+        wait_until(
+            &player.mpv,
+            |mpv| !mpv.get_property::<bool>("idle-active").unwrap_or(true),
+            "the idle-screen rotation to load the tagged wallpaper image",
+        );
+
+        assert_eq!(
+            player.wallpaper_date_label(),
+            Some("June 8, 2024".to_string()),
+            "the photo's own EXIF DateTimeOriginal must be surfaced, not a file timestamp"
         );
     }
 

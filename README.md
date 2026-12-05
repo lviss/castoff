@@ -252,6 +252,13 @@ and only the resulting id/URL crosses FCast, in an ordinary `Play`:
   `idle-active` property goes false once a wallpaper image is loaded, but FCast clients still see
   `PlaybackUpdate.state = Idle`: this is the idle screen, not content anyone asked to play. See
   [`daemon/src/idle_screen.rs`](daemon/src/idle_screen.rs).
+- **Wallpaper photo capture date.** When a rotated-in wallpaper photo has a plausible EXIF capture
+  date (`DateTimeOriginal`, or `DateTimeDigitized` as the closest equivalent) -- never the stored
+  file's filesystem creation/modification time -- it is shown as a second, smaller line under the
+  clock (e.g. "June 8, 2024"), a Chromecast-ambient-screen look. A missing, unparseable, or
+  implausible value (a hardware-clock-reset placeholder like `1970:01:01`, an out-of-range
+  calendar field, or a future date) shows nothing extra rather than a fallback date. See
+  [`daemon/src/photo_metadata.rs`](daemon/src/photo_metadata.rs).
 
 ### How YouTube playback works
 

@@ -3,6 +3,7 @@ mod idle_screen;
 mod images;
 mod metadata;
 mod overlay;
+mod photo_metadata;
 mod player;
 mod queue;
 mod upload;

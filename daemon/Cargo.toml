@@ -30,6 +30,12 @@ libc = "0.2"
 # minimal-dependency style; runs on its own thread, independent of the
 # tokio runtime the FCast server uses.
 tiny_http = "0.12"
+# Reads a stored/uploaded photo's own embedded EXIF capture date
+# (`DateTimeOriginal`/`DateTimeDigitized`, see `daemon/src/photo_metadata.rs`)
+# for idle-screen wallpaper display -- never the file's filesystem
+# creation/modification time. Pure Rust, no unsafe; reads JPEG, TIFF, HEIF,
+# PNG and WebP containers directly.
+kamadak-exif = "0.6"
 
 [dev-dependencies]
 # Only used by `tests/webpage_display.rs`, which decodes the compositor's
