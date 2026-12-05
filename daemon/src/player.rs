@@ -2704,10 +2704,18 @@ mod tests {
 
         player.play(&msg).expect("second play");
 
-        let paused: bool = player.mpv.get_property("pause").unwrap_or(true);
-        assert!(
-            !paused,
-            "second play() must not leave mpv paused on the reloaded clip's first frame"
+        // Poll rather than a single synchronous read: the replayed clip is
+        // itself only 1s long, and `keep-open=yes` re-pauses mpv the instant
+        // it reaches its own eof, so an unlucky scheduling stall of ~1s
+        // between the unpause call and the read could let the clip reach
+        // eof and re-pause before a single check saw it unpaused --
+        // indistinguishable from the real bug this test guards against, but
+        // actually just insufficient margin. `wait_until`'s default 5s
+        // budget is far wider than any realistic stall.
+        wait_until(
+            &player.mpv,
+            |mpv| !mpv.get_property::<bool>("pause").unwrap_or(true),
+            "second play() to unpause the reloaded clip's first frame",
         );
         wait_until(
             &player.mpv,
