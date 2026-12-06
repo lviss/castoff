@@ -38,7 +38,7 @@
 //! pages), which a screenshot pipeline never could. This is also why the
 //! daemon never re-fetches or re-renders the page on a timer: the engine
 //! keeps the page live, and any refresh cadence is the page's own
-//! (e.g. Grafana's auto-refresh) -- see README's design principles.
+//! (e.g. Grafana's auto-refresh) -- see docs/DEVELOPMENT.md's design principles.
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};

@@ -10,7 +10,7 @@
 //! (`Pause`/`Resume`/`Seek`/`SetVolume`) plus a new directional-nav one, so
 //! Jellyfin becomes one more controllable source through the control surface
 //! castoff already has rather than a parallel, disconnected one. See
-//! `README.md`'s Jellyfin section and the `castoff-jellyfin-cast-research`/
+//! `docs/DEVELOPMENT.md`'s Jellyfin section and the `castoff-jellyfin-cast-research`/
 //! `castoff-jellyfin-integration-ux` research reports this follows.
 //!
 //! # How the login itself happens
@@ -120,7 +120,7 @@ pub(crate) struct JellyfinCredentials {
 
 /// Jellyfin's now-playing state for the controlled session, in the shape
 /// `Player` needs to fold into a `PlaybackUpdateMessage`/`QueueItemMessage`
-/// -- see README's "Queueing (private extension)" and the
+/// -- see docs/DEVELOPMENT.md's "Queueing (private extension)" and the
 /// `castoff-jellyfin-integration-ux` report's recommendation of one
 /// evolving placeholder entry rather than a mirrored per-item queue.
 #[derive(Debug, Clone, Default, PartialEq)]

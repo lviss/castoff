@@ -1026,7 +1026,7 @@ impl Player {
     /// Queue `msg` and, if nothing is currently playing or loading, play it
     /// immediately (it then becomes the queue's current item); otherwise it
     /// is only appended, to be reached by auto-advance or an explicit jump
-    /// later (`queue_jump_forward`/`queue_jump_backward`) -- see README's
+    /// later (`queue_jump_forward`/`queue_jump_backward`) -- see docs/DEVELOPMENT.md's
     /// "Queueing (private extension)". `msg` is validated up front either
     /// way, so an invalid `Play` (e.g. inline `content` with no `url`) is
     /// rejected synchronously rather than silently queued to fail later.
@@ -1096,8 +1096,8 @@ impl Player {
         }
         // Publish on every path (media or web page, played now or only
         // queued). A media load may still report `Idle` at this instant --
-        // mpv resolves `idle-active` off this call stack (see README's FCast
-        // notes) -- but the async `PlaybackRestart`/idle-screen paths publish
+        // mpv resolves `idle-active` off this call stack (see docs/DEVELOPMENT.md's
+        // FCast notes) -- but the async `PlaybackRestart`/idle-screen paths publish
         // the later `Playing`; a web-page `Play` is `Playing` here already.
         if result.is_ok() {
             self.publish_status();
@@ -1141,7 +1141,7 @@ impl Player {
 
     /// Send a directional/select remote-navigation command (castoff's own
     /// FCast `Opcode::RemoteCommand`) to the displayed Jellyfin page, if any
-    /// -- see README's Jellyfin section. Errors (rather than silently
+    /// -- see docs/DEVELOPMENT.md's Jellyfin section. Errors (rather than silently
     /// no-opping) when no Jellyfin page is on screen: unlike
     /// `pause`/`resume`/`seek`, there is no mpv equivalent to harmlessly
     /// fall back to.
@@ -1497,7 +1497,7 @@ impl Drop for Player {
 /// immediately or only queued (see `Player::play`): a webpage target needs a
 /// `url`, and the media path (explicit or the daemon's own probe) needs a
 /// `url` or rejects inline `content`-only messages outright (not yet
-/// supported -- see README's roadmap).
+/// supported -- see docs/DEVELOPMENT.md's Design principles).
 fn validate_play_message(msg: &PlayMessage) -> Result<()> {
     if msg.explicit_target() == Some(PlayTarget::Webpage) {
         if msg.url.is_none() {
@@ -1552,7 +1552,8 @@ fn execute_play(
         // what makes YouTube, every other yt-dlp-supported source and plain
         // media work with no client help -- and let
         // `spawn_async_event_watcher` hand the URL to the browser if that
-        // attempt fails before the file loads. See README's routing rules.
+        // attempt fails before the file loads. See docs/DEVELOPMENT.md's
+        // "How the daemon decides between media and a web page".
         None => play_media(h, msg, true, queue_rollback),
     }
 }
@@ -2200,7 +2201,7 @@ fn spawn_async_event_watcher(
             // mpv opened a file: if it is the submitted load, it is media
             // from here on. This is what makes "once mpv reports the file
             // loaded, a failure later -- even before the first frame -- is a
-            // playback error, never re-routed" (README) true. The operation
+            // playback error, never re-routed" (docs/DEVELOPMENT.md) true. The operation
             // lock keeps this from being attributed to a load `play_media`
             // has submitted to mpv but not yet recorded in `Routing`.
             libmpv2_sys::mpv_event_id_MPV_EVENT_FILE_LOADED => {
@@ -3437,7 +3438,7 @@ mod tests {
     }
 
     /// Verifies real YouTube playback end-to-end through mpv's built-in
-    /// `ytdl_hook` (see README's "How YouTube playback works"): no daemon
+    /// `ytdl_hook` (see docs/DEVELOPMENT.md's "How YouTube playback works"): no daemon
     /// code shells out to `yt-dlp` itself, mpv's bundled Lua script does,
     /// automatically, for any URL it doesn't recognize as directly playable.
     /// Requires network access and `yt-dlp` on `PATH` (already the case in
@@ -5287,7 +5288,7 @@ mod tests {
         );
     }
 
-    /// An `image/*` container (an uploaded image, see README's "Image
+    /// An `image/*` container (an uploaded image, see docs/DEVELOPMENT.md's "Image
     /// uploads") is not in `WEBPAGE_CONTAINERS`, so it already falls into
     /// `PlayTarget::Media` -- this confirms it end-to-end against a real,
     /// decodable image file: mpv actually opens it (idle-active goes false)
@@ -6404,7 +6405,7 @@ mod tests {
     }
 
     /// An uploaded image queued as a playable item (its `Play.url` is a
-    /// `file://` path into `ImageStore`'s own directory, see README's
+    /// `file://` path into `ImageStore`'s own directory, see docs/DEVELOPMENT.md's
     /// "Image uploads (private extension)") must report an HTTP-reachable
     /// thumbnail path in `QueueStateMessage` -- resolved synchronously at
     /// `play` time, with no background lookup needed, unlike the YouTube

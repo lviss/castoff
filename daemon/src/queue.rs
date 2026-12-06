@@ -1,6 +1,6 @@
 //! The play queue: items queued after (or as) the currently playing one, and
-//! the daemon's position within it -- see README's "Queueing (private
-//! extension)" for the wire contract and `player.rs` for how `Player::play`
+//! the daemon's position within it -- see docs/DEVELOPMENT.md's "Queueing
+//! (private extension)" for the wire contract and `player.rs` for how `Player::play`
 //! decides between playing an item immediately and only enqueueing it.
 //!
 //! Persisted as JSON so the queue survives a daemon restart (see

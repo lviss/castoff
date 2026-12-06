@@ -8,7 +8,7 @@
 //! `Player`'s idle/active-playback wiring or of `IdleScreenController` below.
 //! Web pages are deliberately not such a variant -- a real browser engine
 //! cannot be an mpv OSD overlay, so they are a second Cage client instead
-//! (`webpage.rs`); see README's "How webpage (dashboard) display works".
+//! (`webpage.rs`); see docs/DEVELOPMENT.md's "How webpage (dashboard) display works".
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

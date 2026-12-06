@@ -1,11 +1,12 @@
 //! Offline "nearest big city" lookup for a photo's GPS EXIF coordinates (see
 //! `photo_metadata.rs`'s `location_label`), used for the idle-screen
-//! wallpaper location label -- see README's "Wallpaper photo capture date
-//! and location". No network lookup and no API key: resolved against a
+//! wallpaper location label -- see docs/DEVELOPMENT.md's "Image uploads
+//! (private extension)" ("Wallpaper photo capture date and location"). No
+//! network lookup and no API key: resolved against a
 //! vendored, trimmed GeoNames `cities15000` extract (minimum population
 //! 15,000; name, lat, lon, country code, admin1 code, population --
-//! `daemon/assets/cities15000.tsv`, credited in README's "Credits / prior
-//! art"), `include_str!`'d so the Nix sandboxed build (git-tracked sources
+//! `daemon/assets/cities15000.tsv`, credited in docs/DEVELOPMENT.md's
+//! "Credits / prior art"), `include_str!`'d so the Nix sandboxed build (git-tracked sources
 //! only, see `AGENTS.md`) can see it. 34,257 rows is small enough that a
 //! plain linear haversine scan, computed once per wallpaper rotation, needs
 //! no spatial index -- see the scout report this implements,

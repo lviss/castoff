@@ -36,8 +36,8 @@ pub enum Opcode {
     Pong = 13,
     // --- castoff private extension: the play queue. FCast v2 itself has no
     // queue concept; these opcodes live beyond its reserved 0-13 range, on
-    // this daemon's own single-user control API (see README's "Queueing
-    // (private extension)"). Every message shape is documented on its own
+    // this daemon's own single-user control API (see docs/DEVELOPMENT.md's
+    // "Queueing (private extension)"). Every message shape is documented on its own
     // struct below.
     /// sender -> receiver: ask for the current queue; replies `QueueState`.
     RequestQueue = 14,
@@ -63,7 +63,7 @@ pub enum Opcode {
     // transport from this TCP framing, since FCast's own frame cap is 32 KiB,
     // nowhere near enough for a phone photo) is tagged/untagged for
     // idle-screen wallpaper rotation independent of the play queue; see
-    // README's "Image uploads (private extension)".
+    // docs/DEVELOPMENT.md's "Image uploads (private extension)".
     /// sender -> receiver: tag or untag a previously uploaded image (by the
     /// id the upload endpoint returned) for idle-screen wallpaper rotation.
     /// Replies with `ImageWallpaperUpdate`.
@@ -73,7 +73,7 @@ pub enum Opcode {
     ImageWallpaperUpdate = 21,
     // --- castoff private extension: idle-screen display settings
     // (clock format, idle-picture rotation interval), remotely
-    // get/settable by the Android app -- see README's "Idle-screen settings
+    // get/settable by the Android app -- see docs/DEVELOPMENT.md's "Idle-screen settings
     // (private extension)".
     /// sender -> receiver: ask for the current idle-screen settings; replies
     /// `IdleSettingsUpdate`.
@@ -89,7 +89,7 @@ pub enum Opcode {
     // `GeneralCommand` vocabulary already includes `MoveUp`/`MoveDown`/
     // `MoveLeft`/`MoveRight`/`Select`/`Back` as first-class server-defined
     // values, dispatched inside a logged-in jellyfin-web tab exactly like a
-    // real remote's D-pad -- see README's Jellyfin section. FCast's existing
+    // real remote's D-pad -- see docs/DEVELOPMENT.md's Jellyfin section. FCast's existing
     // `Pause`/`Resume`/`Seek`/`SetVolume` opcodes already cover controlling
     // *playback*; this is for the one extra verb set a Jellyfin page needs
     // that no existing opcode maps onto: browsing/selecting before anything
@@ -208,8 +208,9 @@ pub async fn write_empty<W: AsyncWrite + Unpin>(stream: &mut W, opcode: Opcode) 
 /// Sender -> receiver: start playback.
 ///
 /// `volume`/`speed` accommodate FCast's existing knobs; there is deliberately
-/// no `quality` field yet (see README roadmap: playback-quality selection is
-/// a later, additive field on this same message, not a breaking rework).
+/// no `quality` field yet (see docs/DEVELOPMENT.md's Design principles:
+/// playback-quality selection is a later, additive field on this same
+/// message, not a breaking rework).
 ///
 /// `container` is FCast's MIME-type field (docs.fcast.org/protocol/v2 calls
 /// it "The MIME type (video/mp4)"). castoff reuses it to route between its
@@ -259,7 +260,8 @@ impl PlayMessage {
     /// documents it as "The MIME type (video/mp4)"), so a sender that sets it
     /// stays in control: a web MIME type ([`WEBPAGE_CONTAINERS`]) means the
     /// browser, anything else means mpv. A `None` return means the daemon
-    /// decides for itself (see README's routing rules and `Player::play`) --
+    /// decides for itself (see docs/DEVELOPMENT.md's "How the daemon decides
+    /// between media and a web page" and `Player::play`) --
     /// which is what lets a sender that only knows a URL cast media, YouTube
     /// and web pages alike.
     pub fn explicit_target(&self) -> Option<PlayTarget> {
@@ -356,8 +358,8 @@ pub struct QueueItemMessage {
     /// generates one itself. Two sources populate this: a YouTube URL's own
     /// `yt-dlp`-resolved thumbnail (an absolute URL on YouTube's CDN, same
     /// async/optional contract as `title`), or -- for a queue entry that
-    /// plays a previously-uploaded image directly (see README's "Image
-    /// uploads (private extension)") -- an HTTP path into this daemon's own
+    /// plays a previously-uploaded image directly (see docs/DEVELOPMENT.md's
+    /// "Image uploads (private extension)") -- an HTTP path into this daemon's own
     /// `GET /images/<id>` route, resolved synchronously when the item is
     /// queued since no lookup is needed. Absent for anything else (a
     /// Jellyfin tab, or a plain media URL with no resolvable thumbnail); the
@@ -370,8 +372,8 @@ pub struct QueueItemMessage {
 /// within it. Sent both as `RequestQueue`'s reply and, unprompted, to every
 /// connected sender whenever the queue changes (an item is added, playback
 /// auto-advances past one, or a client jumps forward/backward) -- the same
-/// push-on-change model `PlaybackUpdate` already uses (see README's Design
-/// principles and `daemon/src/main.rs`'s `push_updates`).
+/// push-on-change model `PlaybackUpdate` already uses (see docs/DEVELOPMENT.md's
+/// Design principles and `daemon/src/main.rs`'s `push_updates`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueStateMessage {

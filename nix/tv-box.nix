@@ -126,7 +126,7 @@
   # the appliance itself never even evaluates it. Nothing here changes what
   # the real box does.
   #
-  # See README's "NixOS VM, no TV hardware required" for what the VM looks
+  # See docs/DEVELOPMENT.md's "NixOS VM, no TV hardware required" for what the VM looks
   # like from outside, and AGENTS.md for the measurements behind each knob.
   virtualisation.vmVariant = {
     virtualisation = {
@@ -142,7 +142,7 @@
       # point where the daemon's FCast port answers, and Chromium took
       # several more minutes on top of that to paint a cast page. With 4
       # cores, boot-to-FCast-ready and the same Chromium cast both land
-      # in well under a minute (see README's VM section for the measured
+      # in well under a minute (see docs/DEVELOPMENT.md's VM section for the measured
       # numbers). Pick a number that fits comfortably alongside whatever
       # else is running on the host; it can be higher than the host's own
       # core count; it just can't usefully exceed it.
@@ -166,7 +166,7 @@
       # Android app, a test script, `socat` -- reaches the daemon in the VM
       # with no manual qemu wiring. SLiRP's host side binds 0.0.0.0 (SLiRP
       # only does IPv4), i.e. every host interface, exactly like the
-      # appliance's own listener; see README for the address to send to and
+      # appliance's own listener; see docs/DEVELOPMENT.md for the address to send to and
       # how to restrict it to loopback.
       # 2222 -> the guest's sshd (port 22), since SLiRP's NAT never forwards a
       # guest port to the host without an explicit hostfwd rule like this one
@@ -304,7 +304,7 @@
     # already puts `console=ttyS0` on the kernel command line (systemd's own
     # getty generator then runs `serial-getty@ttyS0`), so this only adds
     # autologin. The QEMU *window* shows the VGA console; the serial console
-    # is the window's "Serial 0" tab (Ctrl-Alt-3) -- see README.
+    # is the window's "Serial 0" tab (Ctrl-Alt-3) -- see docs/DEVELOPMENT.md.
     systemd.services."serial-getty@ttyS0" = {
       # `serial-getty@ttyS0` is an instance of systemd's `serial-getty@`
       # template, and systemd ignores unit *files* named after an instance --
