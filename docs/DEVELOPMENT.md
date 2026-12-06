@@ -603,7 +603,7 @@ nix flake check   # builds and tests the daemon package (via `checks`), and eval
 This builds and evaluates the `x86_64-linux` outputs. `nix flake check --all-systems` also
 evaluates the `aarch64-linux` outputs (`tv-box-rpi4`, `tv-box-rpi4-image`) but does not build them
 on a machine that can't execute `aarch64-linux` derivations -- see
-[Raspberry Pi 4 image](#raspberry-pi-4-image) below.
+[Raspberry Pi 4 image internals](#raspberry-pi-4-image-internals) below.
 
 The package's tests include the end-to-end webpage/routing test (see
 [How webpage (dashboard) display works](#how-webpage-dashboard-display-works)): it starts a real
@@ -750,7 +750,7 @@ machine:
   the boot or after the first `Play`. On the x86_64 appliance mpv's auto-detection reaches the
   same Wayland/EGL context first and its hwdec probes find real hardware, so neither setting is
   used there. The Raspberry Pi 4 target does pin `CASTOFF_MPV_GPU_CONTEXT=wayland` permanently,
-  but for an unrelated reason -- see [Raspberry Pi 4 image](#raspberry-pi-4-image).
+  but for an unrelated reason -- see [Raspberry Pi 4 image internals](#raspberry-pi-4-image-internals).
 
 **Give it enough CPU.** `virtualisation.cores` defaults to 1 in nixpkgs' qemu-vm module, and 1
 core is nowhere near enough for this VM's all-software stack (Cage, mpv and Chromium all draw
