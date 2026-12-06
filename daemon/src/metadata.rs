@@ -2,8 +2,8 @@
 //! `QueueEntry` and `player.rs`'s `spawn_metadata_lookup`).
 //!
 //! The daemon never shells out to `yt-dlp` for *playback* -- mpv's bundled
-//! `ytdl_hook` Lua script does that internally (see README's "How YouTube
-//! playback works"). Metadata is a separate concern: getting a title/length
+//! `ytdl_hook` Lua script does that internally (see docs/DEVELOPMENT.md's
+//! "How YouTube playback works"). Metadata is a separate concern: getting a title/length
 //! to show in the queue does not need mpv to have loaded anything, so this
 //! runs `yt-dlp` directly, the same already-assumed-present runtime
 //! dependency `webpage.rs` treats `chromium` as (see `flake.nix`'s

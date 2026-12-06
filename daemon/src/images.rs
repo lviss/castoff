@@ -1,5 +1,5 @@
 //! Storage for images uploaded from the Android app's share flow (see
-//! `upload.rs` and README's "Image uploads (private extension)"), plus which
+//! `upload.rs` and docs/DEVELOPMENT.md's "Image uploads (private extension)"), plus which
 //! of them are tagged for idle-screen wallpaper rotation
 //! (`idle_screen.rs`'s rotation timer, via `pick_next_wallpaper`).
 //!
@@ -229,7 +229,7 @@ impl ImageStore {
     }
 
     /// A `file://` URL for `id`'s stored file, for the sender to reference in
-    /// an ordinary `Play` (see README's "Image uploads (private extension)").
+    /// an ordinary `Play` (see docs/DEVELOPMENT.md's "Image uploads (private extension)").
     pub fn file_url_for(&self, id: &str) -> Option<String> {
         self.path_for(id).map(|path| format!("file://{}", path.display()))
     }
@@ -252,7 +252,7 @@ impl ImageStore {
     /// If `url` is a `file://` path to one of this store's own images,
     /// the HTTP path a client can `GET` its bytes from (`upload.rs`'s
     /// `GET /images/<id>` route) -- e.g. for a queue entry that plays an
-    /// uploaded image directly (see README's "Image uploads (private
+    /// uploaded image directly (see docs/DEVELOPMENT.md's "Image uploads (private
     /// extension)"), so the Android app has an HTTP-reachable thumbnail
     /// instead of the queue's own useless local `file://` path. `None` for
     /// any URL that isn't one of this store's files (a remote stream, a

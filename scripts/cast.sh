@@ -17,7 +17,7 @@ die() {
 # found") that gives no hint what's missing or how to fix it. `socat` is
 # deliberately not checked here -- it's not actually a cast.sh dependency
 # (fcast-client.pl talks TCP directly via Perl's IO::Socket::INET; socat only
-# appears in README's own raw-frame manual-protocol-test examples).
+# appears in docs/DEVELOPMENT.md's own raw-frame manual-protocol-test examples).
 check_dependencies() {
     local tool missing=()
     for tool in perl jq curl; do

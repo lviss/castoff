@@ -8,7 +8,7 @@
 //! ever implements FCast as a private single-user protocol anyway (see
 //! `queue.rs`'s doc comment) -- so rather than inventing a chunked-frame
 //! extension to FCast, images travel over ordinary local HTTP instead, on
-//! their own port (see README's "Image uploads (private extension)"). The
+//! their own port (see docs/DEVELOPMENT.md's "Image uploads (private extension)"). The
 //! Android app makes one `POST` per shared image, and uses the `GET` routes
 //! here for its wallpapers screen and for a queue item's thumbnail.
 
@@ -85,7 +85,7 @@ fn handle_request(images: &ImageStore, deletion: &dyn ImageDeletion, request: ti
 }
 
 /// `GET /images`: every stored image's id, content type and wallpaper tag
-/// (see README's "Image uploads (private extension)") -- the Android app's
+/// (see docs/DEVELOPMENT.md's "Image uploads (private extension)") -- the Android app's
 /// source for its wallpapers screen.
 fn handle_list(images: &ImageStore, request: tiny_http::Request) {
     let items: Vec<ImageListItem> = images

@@ -63,7 +63,7 @@
           # `cargo test` (in the default checkPhase) has no network access in
           # the Nix build sandbox, which is fine: the one test that needs the
           # network (real YouTube playback, daemon/src/player.rs) is `#[ignore]`d
-          # and run manually instead -- see README.
+          # and run manually instead -- see docs/DEVELOPMENT.md's "How YouTube playback works".
           #
           # cage/chromium/grim are test-only: they let the checkPhase run the
           # ignored end-to-end webpage-display test (see `postCheck` below),
@@ -75,10 +75,10 @@
           # yt-dlp and Chromium are *runtime* dependencies, not build inputs:
           # (a) mpv's built-in ytdl_hook Lua script shells out to whatever
           #     `yt-dlp` it finds on `PATH` to resolve YouTube (and other
-          #     non-direct-media) URLs -- see README's "How YouTube playback
+          #     non-direct-media) URLs -- see docs/DEVELOPMENT.md's "How YouTube playback
           #     works";
           # (b) the daemon spawns Chromium as a second fullscreen client of the
-          #     same Cage session to render web pages -- see README's "How
+          #     same Cage session to render web pages -- see docs/DEVELOPMENT.md's "How
           #     webpage (dashboard) display works".
           # Wrap the binary so this is true regardless of the caller's
           # environment (e.g. the `cage` session that execs this binary
@@ -157,7 +157,7 @@
       # actual flashability/auto-expanding-partition-table piece) without
       # `raspberrypi-installer.nix`, so the appliance gets a flashable image
       # with none of the installer-media side effects. See nix/tv-box-rpi4.nix
-      # and README's Raspberry Pi 4 section.
+      # and docs/DEVELOPMENT.md's "Raspberry Pi 4 image internals" section.
       tv-box-rpi4-system = nixos-raspberrypi.lib.nixosSystemFull {
         specialArgs = { castoffDaemon = castoffDaemon.aarch64-linux; };
         modules = [ ./nix/tv-box.nix ./nix/tv-box-rpi4.nix ];
@@ -211,8 +211,8 @@
           # runs a real headless Cage session with the real Chromium engine and
           # asserts on compositor output captured over `wlr-screencopy`.
           # `perl`/`jq`/`curl` are what `scripts/cast.sh` and its test suite
-          # (`scripts/tests/`) need; `socat` backs the README's raw-frame
-          # manual-protocol examples -- see README's "Casting from a computer".
+          # (`scripts/tests/`) need (see README's "Casting from a computer");
+          # `socat` backs docs/DEVELOPMENT.md's raw-frame "Manual protocol test" examples.
           packages = [
             pkgs.cargo
             pkgs.rustc

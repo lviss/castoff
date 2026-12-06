@@ -2,7 +2,7 @@
 //! remotely: clock format (24-hour vs AM/PM) and how long each idle-screen
 //! picture is shown before rotating to the next -- see
 //! `Opcode::RequestIdleSettings`/`SetIdleSettings`/`IdleSettingsUpdate` and
-//! README's "Idle-screen settings (private extension)".
+//! docs/DEVELOPMENT.md's "Idle-screen settings (private extension)".
 //!
 //! Persisted the same way as the play queue (`queue.rs`): JSON,
 //! write-then-rename, reloaded once at `Player::build` so a restart keeps

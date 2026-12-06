@@ -3,8 +3,9 @@
 This file is the project's committed home for project-intrinsic agent knowledge: build, test, release, architecture, and sharp-edge notes that should travel with the code.
 
 - Add durable project-specific notes here as they are discovered through real work.
-- Layout, build/run/test commands, protocol details, and scope (what's implemented vs. planned)
-  are documented in `README.md` — read that first, it's the source of truth, not this file.
+- Build/flash commands and user-facing scope are documented in `README.md`; layout, protocol
+  details, and implementation internals are in `docs/DEVELOPMENT.md` — read those first, they're
+  the source of truth, not this file.
 - `flake.nix` pins `nixpkgs` to `nixos-25.11` deliberately: `libmpv2` requires Rust's
   `edition2024`, which needs Cargo/rustc >= 1.85; `nixos-24.11`'s toolchain is too old and fails
   with "feature `edition2024` is required". It also has a `nixpkgs-unstable` input used for
@@ -171,7 +172,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   window, which does not happen synchronously with `Mpv::with_initializer` returning.
 - YouTube playback needs no daemon-side code: mpv's built-in `ytdl_hook` Lua script (same core in
   both CLI mpv and `libmpv2`) auto-detects non-direct-media URLs and shells out to `yt-dlp` on
-  `PATH`, unconditionally, with no libmpv init tweaks required — see README's "How YouTube
+  `PATH`, unconditionally, with no libmpv init tweaks required — see docs/DEVELOPMENT.md's "How YouTube
   playback works". `yt-dlp` is a runtime-only dependency: the packaged `nix build` binary gets it
   from the `nixpkgs-unstable` input via `makeWrapper`/`wrapProgram` (not `buildInputs`, since it's
   invoked as a subprocess, not linked), and `devShells.default` separately lists that same
@@ -205,7 +206,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   match and is ignored, so it can neither clear nor consume a newer `Play`'s routing probe. Only a
   probe that never loaded falls back to the browser; an error that matches no submission belongs to
   no tracked load, so it is logged at `debug` by entry id alone and is never attributed to the URL
-  the daemon is now on (see README's "How YouTube playback works"). `FileLoaded` has no id of its
+  the daemon is now on (see docs/DEVELOPMENT.md's "How YouTube playback works"). `FileLoaded` has no id of its
   own, so it is attributed through the `StartFile` that precedes it.
 - libmpv disables its own log output by default, so a failed load used to be a silent black
   screen; `Player::new` sets `terminal=yes`/`msg-level=all=warn` so mpv's concrete error line
@@ -218,7 +219,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   session*, never as a screenshot loop and never on a second compositor: Cage renders views in map
   order (`cage/view.c` — `view_map` appends the new surface's scene node, `view_unmap` destroys
   it), so the engine sits on top of mpv's window, and taking it down reveals mpv's idle clock
-  again — see README's "How webpage (dashboard) display works". `chromium` is therefore a second
+  again — see docs/DEVELOPMENT.md's "How webpage (dashboard) display works". `chromium` is therefore a second
   runtime dependency of the packaged binary (`makeWrapper` PATH in `flake.nix`, plus
   `devShells.default`), alongside `yt-dlp`. A `Play` is routed by FCast's `container` MIME field
   (`PlayMessage::explicit_target` in `daemon/src/fcast.rs`), so no protocol change was needed.
@@ -244,7 +245,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   libmpv2 surfaces as `Some(Err(_))` from `wait_event`; a *superseded* load ends with reason STOP
   instead, verified against mpv 0.41, so the two are tellable apart in practice). That is what
   keeps YouTube on the video path without any host list or Content-Type probe -- YouTube watch
-  URLs are `text/html`, which is exactly the trap -- see README's "How the daemon decides between
+  URLs are `text/html`, which is exactly the trap -- see docs/DEVELOPMENT.md's "How the daemon decides between
   media and a web page" for the measurements and reasoning. `container`
   (`PlayMessage::explicit_target`) remains an explicit override in both directions, and a load
   that started playing is never re-routed: a load is marked as media as soon as mpv reports
@@ -308,7 +309,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   does, or rely on the push path's later `PlaybackRestart`-triggered update instead.
 - The play queue (`daemon/src/queue.rs`) is castoff's own private FCast extension: opcodes 14-19
   (`RequestQueue`/`QueueState`/`QueueJumpForward`/`QueueJumpBackward`/`ClearQueue`/
-  `QueueJumpToIndex`, beyond FCast's reserved 0-13), documented in README's "Queueing (private
+  `QueueJumpToIndex`, beyond FCast's reserved 0-13), documented in docs/DEVELOPMENT.md's "Queueing (private
   extension)". `Player::play` (`is_idle`, see
   above) enqueues instead of interrupting whenever something is already playing -- including a
   displayed web page, so a `Play` that arrives while one is on screen also only enqueues, superseded
@@ -406,7 +407,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
     It must be `overrideStrategy = "asDropin"`: systemd ignores a unit *file* named after a
     template *instance*, so the plain `serviceConfig` form silently leaves the `login:` prompt.
     That console is one fallback for a blank screen; SSH (forwarded from host port 2222, same
-    `virtualisation.forwardPorts` mechanism as the FCast/upload ports) is the other. See README's VM
+    `virtualisation.forwardPorts` mechanism as the FCast/upload ports) is the other. See docs/DEVELOPMENT.md's VM
     section for what the captain should see (QEMU `Ctrl+Alt+3`) and the forwarded ports themselves
     (`virtualisation.forwardPorts`, bound on all host interfaces by SLiRP).
   - **`virtualisation.cores` defaults to 1** in nixpkgs' qemu-vm module (`virtualisation.memorySize`
@@ -446,7 +447,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 
 - Image uploads (`daemon/src/images.rs`, `daemon/src/upload.rs`) and idle-screen wallpaper
   rotation (`daemon/src/idle_screen.rs`) reuse existing seams rather than adding new machinery --
-  see README's "Image uploads (private extension)" for the feature; these are the sharp edges that
+  see docs/DEVELOPMENT.md's "Image uploads (private extension)" for the feature; these are the sharp edges that
   were not obvious going in:
   - `--image-display-duration=inf` (`Player::new`, see its own doc comment for why mpv's 5s default
     is wrong for a queued/wallpaper image) has to be set in **both** `Player::new` and the test
@@ -551,7 +552,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - `scripts/cast.sh` is a command-line FCast sender reproducing castoff-android's `FCastClient.kt`
   command surface, for controlling the daemon (or testing it) from a computer -- see README's
   "Casting from a computer". Its byte-level framing/socket I/O (`scripts/lib/fcast-client.pl`)
-  deliberately does **not** follow the README's `perl`-packs-the-frame-then-pipes-to-`socat`
+  deliberately does **not** follow docs/DEVELOPMENT.md's `perl`-packs-the-frame-then-pipes-to-`socat`
   convention used elsewhere in this project: queue commands need to read an unbounded number of
   reply frames (discarding an interleaved `PlaybackUpdate` until `QueueState` arrives, the same
   gotcha `FCastClient.kt`'s `readQueueStateReply` and `daemon/src/main.rs`'s `read_queue_state`
@@ -570,7 +571,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   a bind race between picking a "free" port and the server actually claiming it. Run the whole
   suite with `scripts/tests/run.sh`; CI runs it as a separate `cast-script-tests` job
   (`.github/workflows/ci.yml`), independent of the `flake-check` job. `perl`/`socat`/`jq`/`curl`
-  were added to `devShells.default` in `flake.nix` for this (`socat` is kept for the README's own
+  were added to `devShells.default` in `flake.nix` for this (`socat` is kept for docs/DEVELOPMENT.md's own
   manual protocol-test examples, which `cast.sh` complements rather than replaces for low-level
   debugging).
   `cast.sh` checks `perl`/`jq`/`curl` are on `PATH` (its `check_dependencies`, run unconditionally
@@ -581,7 +582,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 
 - `daemon/src/jellyfin.rs` is castoff's Jellyfin **Session REST client** (`ureq`, the daemon's
   first HTTP client dependency) plus the login that bootstraps it -- not a second mpv process and
-  not a daemon-owned WebSocket client talking Jellyfin's own session protocol -- see README's "How
+  not a daemon-owned WebSocket client talking Jellyfin's own session protocol -- see docs/DEVELOPMENT.md's "How
   Jellyfin control works". `Player::pause`/`resume`/`seek`/`set_volume`/the new `remote_command`
   (FCast's private-extension `Opcode::RemoteCommand`, `fcast.rs`) route to it instead of mpv
   whenever `WebpageController::active_url()`'s origin matches a logged-in `JellyfinSession`'s
@@ -652,7 +653,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   threaded through `Browser::args`/`spawn`/`WebpageController::show` (`webpage.rs`'s
   `JELLYFIN_TV_USER_AGENT`, set from `JellyfinSession::controls(url)` at both `play_webpage` and
   `fall_back_to_browser`), adding a TV-flavored `--user-agent` only for a Jellyfin page -- see
-  README's "How Jellyfin control works" for the user-facing summary.
+  docs/DEVELOPMENT.md's "How Jellyfin control works" for the user-facing summary.
   **Jellyfin login surviving a daemon restart is a browser-storage problem, not a
   credentials-storage one.** `jellyfin.json` was already durable; the gap was that
   `webpage.rs`'s browser profile (`castoff-browser-<pid>-<seq>` under `/tmp`) is keyed by the

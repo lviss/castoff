@@ -15,7 +15,8 @@
 //! reported.
 //!
 //! The cases cover the daemon's own routing decision (a `Play` with no
-//! `container`, see README's routing rules): a local page falls back from the
+//! `container`, see docs/DEVELOPMENT.md's "How the daemon decides between
+//! media and a web page"): a local page falls back from the
 //! media attempt to the browser, a direct media file stays with mpv, a YouTube
 //! URL plays as video rather than being mistaken for a web page, an ordinary
 //! web page displays in the browser, and a URL that renders neither way says so
@@ -71,7 +72,7 @@ const OPCODE_PLAY: u8 = 1;
 const OPCODE_RESUME: u8 = 3;
 const OPCODE_STOP: u8 = 4;
 const OPCODE_PLAYBACK_UPDATE: u8 = 6;
-/// castoff private extension (see README's "Queueing (private extension)"):
+/// castoff private extension (see docs/DEVELOPMENT.md's "Queueing (private extension)"):
 /// pushed unprompted whenever the play queue changes, interleaved on the same
 /// connection as `PlaybackUpdate` frames -- `read_playback_update` skips it.
 const OPCODE_QUEUE_STATE: u8 = 15;
@@ -477,7 +478,7 @@ fn write_command(stream: &mut TcpStream, opcode: u8, body: Option<&serde_json::V
 
 /// Read one `PlaybackUpdate` frame from the daemon, panicking on anything
 /// else -- except `QueueState`, which is skipped: every `Play` in these tests
-/// now also enqueues (see README's "Queueing (private extension)"), so an
+/// now also enqueues (see docs/DEVELOPMENT.md's "Queueing (private extension)"), so an
 /// unprompted `QueueState` push can legitimately land interleaved with the
 /// `PlaybackUpdate` frames these tests actually care about.
 fn read_playback_update(stream: &mut TcpStream) -> serde_json::Value {

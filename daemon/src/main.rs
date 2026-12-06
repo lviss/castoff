@@ -79,7 +79,7 @@ type SharedWriter = Arc<AsyncMutex<ConnectionWriter>>;
 
 /// How often a push task re-sends `PlaybackUpdate` while the last known state
 /// is `Playing`. No tick fires at all while idle/paused -- see [Design
-/// principles](../../README.md#design-principles).
+/// principles](../../docs/DEVELOPMENT.md#design-principles).
 const PUSH_TICK_INTERVAL: Duration = Duration::from_secs(1);
 
 #[tokio::main]
@@ -609,7 +609,7 @@ mod tests {
 
     /// The periodic ~1s push must fire only while the last known state is
     /// `Playing`, never while idle: no busy-polling a connection that isn't
-    /// doing anything (see README's Design principles).
+    /// doing anything (see docs/DEVELOPMENT.md's Design principles).
     #[tokio::test]
     async fn periodic_push_only_fires_while_playing() {
         let player = Arc::new(headless_player());
@@ -712,7 +712,7 @@ mod tests {
 
     /// The tick must also stop when playback ends on its own: once the last
     /// known state leaves `Playing`, no further periodic write may go out on
-    /// this connection (see README's Design principles). Complements
+    /// this connection (see docs/DEVELOPMENT.md's Design principles). Complements
     /// `periodic_push_only_fires_while_playing`, which covers a connection
     /// that was never playing at all.
     #[tokio::test]
@@ -794,7 +794,7 @@ mod tests {
         client.shutdown().await.ok();
     }
 
-    /// The queue opcodes (castoff's private FCast extension, see README's
+    /// The queue opcodes (castoff's private FCast extension, see docs/DEVELOPMENT.md's
     /// "Queueing (private extension)") end-to-end over a real TCP
     /// connection: `RequestQueue` replies with the current `QueueState`, a
     /// `Play` while something is already playing only enqueues (pushing an

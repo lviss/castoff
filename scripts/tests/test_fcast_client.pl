@@ -18,10 +18,10 @@ sub mem_fh {
 }
 
 subtest 'encode_frame matches the documented wire format exactly' => sub {
-    # README's "Manual protocol test" Ping example: length=1, opcode=12.
+    # docs/DEVELOPMENT.md's "Manual protocol test" Ping example: length=1, opcode=12.
     is( encode_frame( 12, '' ), "\x01\x00\x00\x00\x0c", 'body-less Ping frame' );
 
-    # README's SetVolume example.
+    # docs/DEVELOPMENT.md's SetVolume example.
     my $body = '{"volume":0.5}';
     is(
         encode_frame( 8, $body ),

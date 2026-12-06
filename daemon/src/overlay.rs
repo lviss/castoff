@@ -8,7 +8,7 @@
 //! own overlay ids so they compose with (rather than disturb) the idle
 //! clock's overlays.
 //!
-//! Power efficiency (see README's design principles): every animation here is
+//! Power efficiency (see docs/DEVELOPMENT.md's design principles): every animation here is
 //! a *bounded* loop of `draw` calls with a `sleep` between them. The fade is a
 //! fixed handful of frames and then stops; the spinner redraws only while a
 //! Play request is genuinely in flight and is torn down the moment playback
