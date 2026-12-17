@@ -383,12 +383,32 @@ impl Player {
         // mpv's own auto-detection reaches it first. Unset or empty (the
         // shipping default) leaves that auto-detection alone.
         let gpu_context = std::env::var("CASTOFF_MPV_GPU_CONTEXT").unwrap_or_default();
-        // `CASTOFF_MPV_HWDEC` (default `auto-safe`) exists for the same
-        // GPU-less machine, one layer down: `auto-safe` probes VDPAU, whose
-        // backend lookup opens an X display, so *playing* anything wakes the
-        // same doomed Xwayland even with the context pinned above. The VM has
-        // no hardware decoder to find anyway.
-        let hwdec = std::env::var("CASTOFF_MPV_HWDEC").unwrap_or_else(|_| "auto-safe".to_string());
+        // `CASTOFF_MPV_HWDEC` exists for the same GPU-less machine, one
+        // layer down: `auto-safe` probes VDPAU, whose backend lookup opens
+        // an X display, so *playing* anything wakes the same doomed
+        // Xwayland even with the context pinned above. The VM has no
+        // hardware decoder to find anyway, so it overrides this default to
+        // `no` (`nix/tv-box.nix`'s vmVariant).
+        //
+        // The shipped default is `auto-safe,v4l2m2m-copy`, not plain
+        // `auto-safe`: mpv's `hwdec` accepts a comma-separated try-list, and
+        // `auto-safe`'s own candidate list is nvdec/vaapi/vulkan/vdpau-flavored
+        // only -- it never tries `v4l2m2m-copy`, the V4L2 memory-to-memory
+        // API Linux's ARM-SoC hardware video decoders (this project's
+        // Raspberry Pi 4 target, and boards like the Odroid C2) expose,
+        // confirmed live on an Odroid C2: `auto-safe` alone decoded H.264 in
+        // software even though the board's real hardware decoder (the
+        // `meson-vdec` driver) was available and `--hwdec=v4l2m2m-copy`
+        // engaged it directly, dropping mpv's CPU use ~20x (see
+        // `/ai/firstmate/data/castoff-odroid-c2-youtube-stutter/report.md`).
+        // Appending it as a *fallback* candidate rather than replacing
+        // `auto-safe` is deliberately low-risk on every other platform this
+        // daemon runs on: mpv tries each candidate in the list in order and
+        // moves on when one can't be used for the content being decoded, so
+        // a machine with no V4L2 M2M device (the x86_64 appliance, a
+        // desktop) simply never matches it and behaves exactly as before.
+        let hwdec = std::env::var("CASTOFF_MPV_HWDEC")
+            .unwrap_or_else(|_| "auto-safe,v4l2m2m-copy".to_string());
         let mpv = Mpv::with_initializer(|init| {
             init.set_property("vo", vo.as_str())?;
             if !gpu_context.is_empty() {
@@ -1597,6 +1617,22 @@ fn play_media(
     if let Err(e) = begin_loading() {
         let _ = abort_loading_to_idle(h);
         return Err(e);
+    }
+    // Set just before this `loadfile`, not once at `Player::new`: the
+    // display size it caps to (`video_format::resolve_ytdl_format`'s
+    // `osd-height` read) can change live (e.g. the NixOS VM's
+    // `wlr-randr`-driven follow-resize, see `AGENTS.md`), and re-reading it
+    // fresh on every load is how `overlay.rs` already handles the same
+    // signal. A no-op for direct media (`ytdl_hook` only consults this
+    // property for a URL it resolves at all), so setting it unconditionally
+    // here is harmless for non-YouTube content.
+    let ytdl_format = crate::video_format::resolve_ytdl_format(h.mpv);
+    if let Err(e) = h.mpv.set_property("ytdl-format", ytdl_format.as_str()) {
+        warn!(
+            error = ?e,
+            ytdl_format,
+            "failed to set ytdl-format before loadfile; mpv will use its current/default value"
+        );
     }
     if let Err(e) = h.mpv.command("loadfile", &[target, "replace"]) {
         // Nothing will load, so no async error/restart is coming to take the

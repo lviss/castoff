@@ -11,6 +11,7 @@ mod player;
 mod queue;
 mod settings;
 mod upload;
+mod video_format;
 mod webpage;
 
 use std::net::SocketAddr;

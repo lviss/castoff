@@ -321,6 +321,57 @@ newer `Play` superseded, or an extra entry mpv expanded a playlist URL into -- i
 to a newer request at all: it is logged at `debug` by entry id alone, never as a playback failure
 of the URL the daemon is currently on.
 
+### Display-aware video format and hardware decode
+
+mpv's own default `ytdl-format` (`bestvideo+bestaudio/best`, unconditional when the daemon doesn't
+set the property) has no resolution ceiling and, at matched resolutions, actively prefers AV1 over
+H.264 even where H.264 is available at far higher bitrate. On a board whose hardware decoder has no
+AV1 support, that decodes entirely in software and can saturate a weak CPU -- confirmed live on an
+Odroid C2, where a 4K AV1 YouTube stream saturated ~325% of a quad Cortex-A53 running `dav1d`
+while the board's own H.264/H.265-only hardware decoder (`meson-vdec`, via V4L2 M2M) sat idle.
+`daemon/src/video_format.rs` sets `ytdl-format`
+before every media `loadfile` (`daemon/src/player.rs`'s `play_media`) to cap two independent
+things, each skipped when there's nothing to cap to:
+
+- **Resolution**, capped to the display actually in use: mpv's own `osd-width`/`osd-height`
+  properties, the same runtime signal `daemon/src/overlay.rs` already uses for "the real output
+  size" (including a live resize, e.g. the NixOS VM's `wlr-randr` follow-resize -- see
+  `AGENTS.md`). Read fresh on every load, not cached. Unknown (reads back `0`, e.g. before the
+  window is mapped) means no resolution cap, never a guessed one.
+- **Codec**, capped to what this board's hardware decoder can actually decode, detected once per
+  process by probing the V4L2 M2M decoder devices under `/dev/video*`
+  (`VIDIOC_QUERYCAP`/`VIDIOC_ENUM_FMT` -- the kernel's standard interface for embedded-SoC hardware
+  video decode blocks) for which compressed formats they advertise on their output queue. A board
+  whose decoder lists AV1 or VP9 support gets those codecs allowed, not force-limited to H.264 --
+  this is what lets the mechanism generalize to a future board with real AV1/VP9 hardware decode
+  instead of hardcoding this fix to the Odroid C2's specific codec. A board with no V4L2 M2M
+  decoder device at all (a desktop/VM using VAAPI/NVDEC instead, or this project's own CI sandbox)
+  reports no codecs found, which is read as "nothing is known" and leaves `ytdl-format`'s codec
+  choice alone -- never as "assume H.264-only".
+
+Both caps are overridable per the existing `CASTOFF_MPV_*` troubleshooting-knob precedent
+(`vo`/`gpu-context`/`hwdec`, below): `CASTOFF_MPV_HW_CODECS` (a comma-separated codec-name list,
+e.g. `h264,hevc`) overrides the V4L2 probe outright, and `CASTOFF_MPV_YTDL_FORMAT` overrides the
+whole constructed selector verbatim, bypassing both caps -- for a host this module's heuristics get
+wrong, or content that isn't YouTube at all. The format-construction logic itself
+(`video_format::build_ytdl_format`) is unit-tested directly against a given display-height cap and
+codec list, and the ioctl-number computation is checked against the long-published
+`VIDIOC_QUERYCAP`/`VIDIOC_ENUM_FMT` literal values -- see that module's own doc comment for why
+**none of the V4L2 probing has run against real hardware**; it fails safe (any ioctl error on a
+given device just drops that device from consideration, never a crash, never a restriction tighter
+than today's unconstrained default).
+
+Separately, `CASTOFF_MPV_HWDEC`'s shipped default changed from `auto-safe` to
+`auto-safe,v4l2m2m-copy` (mpv's `hwdec` accepts a comma-separated try-list): `auto-safe`'s own
+candidate list is nvdec/vaapi/vulkan/vdpau-flavored only and never tries `v4l2m2m-copy`, the V4L2
+API this project's ARM-SoC targets' hardware decoders use, so even H.264 content hardware-decoded
+nowhere without it -- confirmed on the Odroid C2 (`--hwdec=v4l2m2m-copy` dropped mpv's CPU use
+~20x once `ytdl-format` was also constrained to H.264). Appending it as a fallback candidate rather
+than replacing `auto-safe` keeps this change low-risk on every other platform: mpv tries each
+candidate in the list in order and moves on when one can't be used, so a machine with no V4L2 M2M
+device (the x86_64 appliance, the VM, a desktop) simply never matches it and behaves exactly as
+before.
+
 ### How the daemon decides between media and a web page
 
 A client only has to know a URL; the daemon decides what it is. The rules, in order
@@ -743,8 +794,9 @@ machine:
   instead of refusing it and falling back to pixman (which advertises no dma-buf, leaving mpv
   with nothing to present into).
 - `CASTOFF_MPV_GPU_CONTEXT=wayland` and `CASTOFF_MPV_HWDEC=no` (`daemon/src/player.rs`) keep mpv
-  off X11. Left alone, mpv's context probing and its `hwdec=auto-safe` VDPAU probe both open the
-  X display Cage advertises, which makes wlroots start its lazily-spawned Xwayland -- and
+  off X11. Left alone, mpv's context probing and its `hwdec=auto-safe,v4l2m2m-copy` default's VDPAU
+  probe both open the X display Cage advertises, which makes wlroots start its lazily-spawned
+  Xwayland -- and
   Xwayland cannot bring up a screen without a GPU, so it aborts and takes the kiosk session down
   with it (`cage: xwayland/xwm.c:592: ... Assertion ... failed`), typically a few seconds after
   the boot or after the first `Play`. On the x86_64 appliance mpv's auto-detection reaches the
@@ -872,8 +924,10 @@ this scaffold yet, but they should carry forward into every later task on this c
   connected sender's push task (`daemon/src/main.rs`) ticks on a ~1s timer *only* while the last
   known state is `Playing`, using `tokio::select!` so that arm isn't even polled while idle/paused
   -- the timer itself only exists (and only costs anything) for the duration of active playback,
-  not as a standing wake loop; mpv is configured with `hwdec=auto-safe` so decode
-  uses hardware acceleration when available; and `stop`/idle leaves mpv's *decode* pipeline
+  not as a standing wake loop; mpv is configured with `hwdec=auto-safe,v4l2m2m-copy` (and a
+  display-size/hardware-codec-aware `ytdl-format`, see
+  [Display-aware video format and hardware decode](#display-aware-video-format-and-hardware-decode))
+  so decode uses hardware acceleration when available; and `stop`/idle leaves mpv's *decode* pipeline
   dormant rather than rendering a video. Displaying a web page follows the same rule: the browser
   engine keeps the page live, so the daemon polls nothing and re-fetches nothing on a timer (a
   dashboard refreshes itself or not at all), mpv stops playback for the duration, and only the
