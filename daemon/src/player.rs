@@ -390,25 +390,39 @@ impl Player {
         // hardware decoder to find anyway, so it overrides this default to
         // `no` (`nix/tv-box.nix`'s vmVariant).
         //
-        // The shipped default is `auto-safe,v4l2m2m-copy`, not plain
-        // `auto-safe`: mpv's `hwdec` accepts a comma-separated try-list, and
-        // `auto-safe`'s own candidate list is nvdec/vaapi/vulkan/vdpau-flavored
-        // only -- it never tries `v4l2m2m-copy`, the V4L2 memory-to-memory
-        // API Linux's ARM-SoC hardware video decoders (this project's
-        // Raspberry Pi 4 target, and boards like the Odroid C2) expose,
-        // confirmed live on an Odroid C2: `auto-safe` alone decoded H.264 in
-        // software even though the board's real hardware decoder (the
-        // `meson-vdec` driver) was available and `--hwdec=v4l2m2m-copy`
-        // engaged it directly, dropping mpv's CPU use ~20x (see
-        // `/ai/firstmate/data/castoff-odroid-c2-youtube-stutter/report.md`).
-        // Appending it as a *fallback* candidate rather than replacing
-        // `auto-safe` is deliberately low-risk on every other platform this
-        // daemon runs on: mpv tries each candidate in the list in order and
-        // moves on when one can't be used for the content being decoded, so
-        // a machine with no V4L2 M2M device (the x86_64 appliance, a
-        // desktop) simply never matches it and behaves exactly as before.
-        let hwdec = std::env::var("CASTOFF_MPV_HWDEC")
-            .unwrap_or_else(|_| "auto-safe,v4l2m2m-copy".to_string());
+        // The shipped default is plain `auto-safe`, *not* `auto-safe,v4l2m2m-copy`.
+        // Appending `v4l2m2m-copy` (the V4L2 memory-to-memory hardware-decode
+        // candidate `auto-safe` never tries on its own) looked like a clean win in
+        // isolation -- confirmed live on an Odroid C2, it dropped mpv's CPU use
+        // ~20x decoding H.264 (see
+        // `/ai/firstmate/data/castoff-odroid-c2-youtube-stutter/report.md`) -- but
+        // shipping it as the default (alongside `video_format.rs`'s codec cap,
+        // which is what actually steers YouTube onto H.264 and therefore onto this
+        // candidate at all) wedged the *entire* daemon on that same real Odroid C2
+        // appliance: casting an ordinary YouTube video left the loading spinner
+        // frozen forever, no error, no recovery short of restarting the service.
+        // `gdb`'s thread-apply-all-bt on the stuck process showed mpv's single
+        // `core` thread parked inside `avcodec_send_packet` -> ffmpeg's v4l2m2m
+        // decoder -> a `poll()` that never returned -- the board's `meson-vdec`
+        // driver (kernel-logged as "from the staging directory, the quality is
+        // unknown") simply stopped producing decoded buffers. Every mpv client
+        // call serializes through that one core thread, so the hang took the
+        // whole daemon down with it, not just that one playback. A bare CLI mpv
+        // given the exact same URL and `--hwdec=v4l2m2m-copy` could *not*
+        // reproduce the hang across repeated manual trials -- consistent with
+        // this being the same kind of real-world flakiness independently reported
+        // for Mali/lima-based Odroid boards ("video playback is not stable, with
+        // many videos needing to be started multiple times until they start
+        // working", `/ai/firstmate/data/castoff-castoff-odroid-c2-deploy-feasibility-nix-39/report.md`)
+        // rather than a deterministic bug this module could special-case around.
+        // Plain software H.264 decode has no such failure mode and is still a
+        // large win over the AV1 this module's codec cap steers *away* from
+        // (measured on the same board: ~117% CPU for H.264 in software, vs. the
+        // ~300-350% AV1 saturated) -- so the cap stays, and the hwdec default
+        // reverts to never touching this driver at all. `CASTOFF_MPV_HWDEC`
+        // remains available for a board (or a future, fixed driver) known not to
+        // have this problem.
+        let hwdec = std::env::var("CASTOFF_MPV_HWDEC").unwrap_or_else(|_| "auto-safe".to_string());
         let mpv = Mpv::with_initializer(|init| {
             init.set_property("vo", vo.as_str())?;
             if !gpu_context.is_empty() {

@@ -208,6 +208,30 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   no tracked load, so it is logged at `debug` by entry id alone and is never attributed to the URL
   the daemon is now on (see docs/DEVELOPMENT.md's "How YouTube playback works"). `FileLoaded` has no id of its
   own, so it is attributed through the `StartFile` that precedes it.
+- `daemon/src/video_format.rs` caps YouTube's `ytdl-format` to the display size and a
+  runtime-detected hardware-decodable codec list (see its own doc comment); `daemon/src/player.rs`'s
+  `hwdec` default must **not** actually route that capped content onto a V4L2 M2M hardware decoder
+  by default, confirmed live on the deployed Odroid C2 appliance: shipping `hwdec=auto-safe,v4l2m2m-copy`
+  alongside this cap (so YouTube, now steered onto H.264 instead of AV1, actually reached the
+  `v4l2m2m-copy` candidate for the first time) wedged the *entire* daemon on an ordinary cast --
+  frozen loading spinner, no error, no recovery short of restarting the service. `gdb`'s
+  thread-apply-all-bt on the stuck process showed mpv's single `core` thread parked inside
+  `avcodec_send_packet` -> ffmpeg's v4l2m2m decoder -> a `poll()` that never returned; every mpv
+  client call serializes through that one core thread, so the hang took the whole daemon down with
+  it. The board's `meson-vdec` driver is kernel-logged as "from the staging directory, the quality
+  is unknown" for a reason: a bare CLI `mpv` given the exact same URL and `--hwdec=v4l2m2m-copy`
+  could **not** reproduce the hang across repeated manual trials, consistent with genuine
+  real-world flakiness independently reported for Mali/lima-based Odroid boards ("video playback is
+  not stable, with many videos needing to be started multiple times until they start working",
+  `/ai/firstmate/data/castoff-castoff-odroid-c2-deploy-feasibility-nix-39/report.md`) rather than a
+  deterministic bug worth chasing a root cause for. `hwdec`'s default is back to plain `auto-safe`
+  (never touches this driver); the resolution/codec cap stays, since avoiding AV1 is still a large,
+  hang-free win on its own (measured on the same board: ~117% CPU for H.264 in software vs.
+  ~300-350% for AV1). `CASTOFF_MPV_HWDEC=auto-safe,v4l2m2m-copy` remains available as an opt-in for
+  a board (or a future, fixed driver) known not to have this problem -- do not restore it as the
+  *default* without first reproducing sustained, hang-free playback on real Odroid C2 hardware, not
+  just a few short manual trials (this investigation's own repeated trials didn't reproduce the hang
+  either, and it still wedged the real daemon on the very first real cast).
 - libmpv disables its own log output by default, so a failed load used to be a silent black
   screen; `Player::new` sets `terminal=yes`/`msg-level=all=warn` so mpv's concrete error line
   (e.g. `[ffmpeg] https: HTTP error 403 Forbidden`, `[ytdl_hook] ... failed`) reaches the daemon's
@@ -386,7 +410,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   - **Xwayland cannot start without a GPU, and takes Cage down with it.** Cage starts Xwayland
     lazily and sets `DISPLAY=:0` for its client; *two* separate pieces of mpv open that display on
     their own -- its automatic GPU-context probing (Vulkan, then X11, before Wayland) and its
-    `hwdec=auto-safe,v4l2m2m-copy` default's VDPAU probe, so the failure surfaces both at startup and on the first `Play`.
+    `hwdec=auto-safe` default's VDPAU probe, so the failure surfaces both at startup and on the first `Play`.
     Merely connecting wakes Xwayland, which aborts (`Refusing to try glamor on llvmpipe` -> `Fatal
     server error: Couldn't add screen`) and makes wlroots assert on the dead surface
     (`xwayland/xwm.c:592`), killing the session. The VM keeps mpv off X11 with two

@@ -361,16 +361,25 @@ codec list, and the ioctl-number computation is checked against the long-publish
 given device just drops that device from consideration, never a crash, never a restriction tighter
 than today's unconstrained default).
 
-Separately, `CASTOFF_MPV_HWDEC`'s shipped default changed from `auto-safe` to
-`auto-safe,v4l2m2m-copy` (mpv's `hwdec` accepts a comma-separated try-list): `auto-safe`'s own
-candidate list is nvdec/vaapi/vulkan/vdpau-flavored only and never tries `v4l2m2m-copy`, the V4L2
-API this project's ARM-SoC targets' hardware decoders use, so even H.264 content hardware-decoded
-nowhere without it -- confirmed on the Odroid C2 (`--hwdec=v4l2m2m-copy` dropped mpv's CPU use
-~20x once `ytdl-format` was also constrained to H.264). Appending it as a fallback candidate rather
-than replacing `auto-safe` keeps this change low-risk on every other platform: mpv tries each
-candidate in the list in order and moves on when one can't be used, so a machine with no V4L2 M2M
-device (the x86_64 appliance, the VM, a desktop) simply never matches it and behaves exactly as
-before.
+`CASTOFF_MPV_HWDEC`'s shipped default stays plain `auto-safe`, *not* `auto-safe,v4l2m2m-copy`
+(mpv's `hwdec` accepts a comma-separated try-list; `v4l2m2m-copy` is the V4L2 memory-to-memory
+candidate this project's ARM-SoC targets' hardware decoders use, which `auto-safe`'s own
+nvdec/vaapi/vulkan/vdpau-flavored candidate list never tries). Appending it looked like a clean
+win in isolation -- confirmed on the Odroid C2, it dropped mpv's CPU use ~20x once `ytdl-format`
+was also constrained to H.264 -- but shipping it as the *default*, deployed to the real Odroid C2
+appliance, wedged the entire daemon on an ordinary YouTube cast: the loading spinner froze forever
+with no error and no recovery short of restarting the service. A `gdb` backtrace of the stuck
+process showed mpv's single `core` thread parked inside ffmpeg's v4l2m2m decoder, in a `poll()`
+that never returned -- the board's `meson-vdec` driver (kernel-logged as "from the staging
+directory, the quality is unknown") stopped producing decoded buffers, and every mpv client call
+serializes through that one core thread, so the hang took the whole daemon down with it. A bare
+CLI `mpv` given the exact same URL and `--hwdec=v4l2m2m-copy` could *not* reproduce the hang across
+repeated manual trials -- consistent with genuine real-world flakiness independently reported for
+Mali/lima-based Odroid boards, not a deterministic bug worth special-casing around (see
+`AGENTS.md`). The resolution/codec cap above stays enabled by default -- avoiding AV1 is still a
+large, hang-free CPU win on its own (~117% for H.264 in software vs. ~300-350% for AV1) -- but
+`hwdec` no longer engages this driver unless `CASTOFF_MPV_HWDEC=auto-safe,v4l2m2m-copy` is set
+explicitly, for a board (or a future, fixed driver) confirmed not to have this problem.
 
 ### How the daemon decides between media and a web page
 
@@ -794,7 +803,7 @@ machine:
   instead of refusing it and falling back to pixman (which advertises no dma-buf, leaving mpv
   with nothing to present into).
 - `CASTOFF_MPV_GPU_CONTEXT=wayland` and `CASTOFF_MPV_HWDEC=no` (`daemon/src/player.rs`) keep mpv
-  off X11. Left alone, mpv's context probing and its `hwdec=auto-safe,v4l2m2m-copy` default's VDPAU
+  off X11. Left alone, mpv's context probing and its `hwdec=auto-safe` default's VDPAU
   probe both open the X display Cage advertises, which makes wlroots start its lazily-spawned
   Xwayland -- and
   Xwayland cannot bring up a screen without a GPU, so it aborts and takes the kiosk session down
@@ -924,10 +933,11 @@ this scaffold yet, but they should carry forward into every later task on this c
   connected sender's push task (`daemon/src/main.rs`) ticks on a ~1s timer *only* while the last
   known state is `Playing`, using `tokio::select!` so that arm isn't even polled while idle/paused
   -- the timer itself only exists (and only costs anything) for the duration of active playback,
-  not as a standing wake loop; mpv is configured with `hwdec=auto-safe,v4l2m2m-copy` (and a
-  display-size/hardware-codec-aware `ytdl-format`, see
+  not as a standing wake loop; mpv is configured with a display-size/hardware-codec-aware
+  `ytdl-format` (see
   [Display-aware video format and hardware decode](#display-aware-video-format-and-hardware-decode))
-  so decode uses hardware acceleration when available; and `stop`/idle leaves mpv's *decode* pipeline
+  so decode avoids the costliest software-only codec even though `hwdec` itself stays off this
+  project's V4L2 M2M hardware decoders by default (same section); and `stop`/idle leaves mpv's *decode* pipeline
   dormant rather than rendering a video. Displaying a web page follows the same rule: the browser
   engine keeps the page live, so the daemon polls nothing and re-fetches nothing on a timer (a
   dashboard refreshes itself or not at all), mpv stops playback for the duration, and only the
