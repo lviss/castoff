@@ -3522,6 +3522,89 @@ mod tests {
         );
     }
 
+    /// Verifies the actual fix this module exists for: with no hardware
+    /// codec cap, mpv's/`ytdl_hook`'s own default `ytdl-format` prefers AV1
+    /// over H.264 even for this tiny, 240p-only test video (confirmed
+    /// independently outside the daemon by driving plain `yt-dlp`/`mpv`
+    /// directly against the same URL: `yt-dlp -f "bestvideo+bestaudio/best"`
+    /// selects `av01...`) -- exactly the codec the Odroid C2 investigation
+    /// found saturating a weak CPU in software (`dav1d`). Setting
+    /// `CASTOFF_MPV_HW_CODECS=h264` (the override a real board without a
+    /// `/dev/video*` V4L2 M2M node, like this sandbox, would need in place
+    /// of the runtime probe) makes a *second*, otherwise-identical `play()`
+    /// through the real daemon code path (`play_media`'s
+    /// `video_format::resolve_ytdl_format` call, `daemon/src/player.rs`)
+    /// land on H.264 instead -- read back from mpv's own `video-format`
+    /// property, which names the codec mpv actually decoded, not merely
+    /// what `ytdl-format` was programmed to prefer. Requires network access
+    /// and `yt-dlp` on `PATH`, same as its neighbor above.
+    #[test]
+    #[ignore = "requires network access and yt-dlp on PATH; run with `cargo test -- --ignored`"]
+    fn hw_codec_cap_env_override_steers_real_youtube_playback_away_from_av1() {
+        const YOUTUBE_URL: &str = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
+
+        // Baseline: no cap set, so `resolve_hw_codecs` falls through to the
+        // V4L2 probe, which finds nothing on this machine (no `/dev/video*`)
+        // and leaves `ytdl-format` unrestricted.
+        std::env::remove_var("CASTOFF_MPV_HW_CODECS");
+        let baseline_player = headless_player();
+        baseline_player
+            .play(&PlayMessage {
+                url: Some(YOUTUBE_URL.to_string()),
+                ..Default::default()
+            })
+            .expect("play with a youtube url must be accepted");
+        wait_until_timeout(
+            &baseline_player.mpv,
+            Duration::from_secs(30),
+            |mpv| mpv.get_property::<f64>("duration").unwrap_or(0.0) > 0.0,
+            "duration to be known (ytdl_hook resolved a real stream)",
+        );
+        wait_until_timeout(
+            &baseline_player.mpv,
+            Duration::from_secs(15),
+            |mpv| mpv.get_property::<String>("video-format").is_ok(),
+            "video-format to be known",
+        );
+        let baseline_format: String = baseline_player.mpv.get_property("video-format").unwrap();
+        assert_eq!(
+            baseline_format, "av1",
+            "expected the uncapped default to pick this video's AV1 variant \
+             (independently confirmed via a direct yt-dlp/mpv run against the same URL); \
+             got {baseline_format}"
+        );
+        drop(baseline_player);
+
+        // Capped: the override steers the same URL's selection to H.264.
+        std::env::set_var("CASTOFF_MPV_HW_CODECS", "h264");
+        let capped_player = headless_player();
+        capped_player
+            .play(&PlayMessage {
+                url: Some(YOUTUBE_URL.to_string()),
+                ..Default::default()
+            })
+            .expect("play with a youtube url must be accepted");
+        wait_until_timeout(
+            &capped_player.mpv,
+            Duration::from_secs(30),
+            |mpv| mpv.get_property::<f64>("duration").unwrap_or(0.0) > 0.0,
+            "duration to be known (ytdl_hook resolved a real stream)",
+        );
+        wait_until_timeout(
+            &capped_player.mpv,
+            Duration::from_secs(15),
+            |mpv| mpv.get_property::<String>("video-format").is_ok(),
+            "video-format to be known",
+        );
+        let capped_format: String = capped_player.mpv.get_property("video-format").unwrap();
+        std::env::remove_var("CASTOFF_MPV_HW_CODECS");
+        assert_eq!(
+            capped_format, "h264",
+            "CASTOFF_MPV_HW_CODECS=h264 must steer real YouTube playback to an H.264 \
+             variant instead of this video's default AV1 one; got {capped_format}"
+        );
+    }
+
     /// Regression test for ordering between concurrent `play()` calls (one
     /// per FCast connection, see `main.rs`'s per-connection
     /// `spawn_blocking`): the operation lock must serialize whole plays, so

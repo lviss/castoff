@@ -386,7 +386,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   - **Xwayland cannot start without a GPU, and takes Cage down with it.** Cage starts Xwayland
     lazily and sets `DISPLAY=:0` for its client; *two* separate pieces of mpv open that display on
     their own -- its automatic GPU-context probing (Vulkan, then X11, before Wayland) and its
-    `hwdec=auto-safe` VDPAU probe, so the failure surfaces both at startup and on the first `Play`.
+    `hwdec=auto-safe,v4l2m2m-copy` default's VDPAU probe, so the failure surfaces both at startup and on the first `Play`.
     Merely connecting wakes Xwayland, which aborts (`Refusing to try glamor on llvmpipe` -> `Fatal
     server error: Couldn't add screen`) and makes wlroots assert on the dead surface
     (`xwayland/xwm.c:592`), killing the session. The VM keeps mpv off X11 with two
