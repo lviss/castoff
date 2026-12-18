@@ -383,11 +383,45 @@ impl Player {
         // mpv's own auto-detection reaches it first. Unset or empty (the
         // shipping default) leaves that auto-detection alone.
         let gpu_context = std::env::var("CASTOFF_MPV_GPU_CONTEXT").unwrap_or_default();
-        // `CASTOFF_MPV_HWDEC` (default `auto-safe`) exists for the same
-        // GPU-less machine, one layer down: `auto-safe` probes VDPAU, whose
-        // backend lookup opens an X display, so *playing* anything wakes the
-        // same doomed Xwayland even with the context pinned above. The VM has
-        // no hardware decoder to find anyway.
+        // `CASTOFF_MPV_HWDEC` exists for the same GPU-less machine, one
+        // layer down: `auto-safe` probes VDPAU, whose backend lookup opens
+        // an X display, so *playing* anything wakes the same doomed
+        // Xwayland even with the context pinned above. The VM has no
+        // hardware decoder to find anyway, so it overrides this default to
+        // `no` (`nix/tv-box.nix`'s vmVariant).
+        //
+        // The shipped default is plain `auto-safe`, *not* `auto-safe,v4l2m2m-copy`.
+        // Appending `v4l2m2m-copy` (the V4L2 memory-to-memory hardware-decode
+        // candidate `auto-safe` never tries on its own) looked like a clean win in
+        // isolation -- confirmed live on an Odroid C2, it dropped mpv's CPU use
+        // ~20x decoding H.264 (see
+        // `/ai/firstmate/data/castoff-odroid-c2-youtube-stutter/report.md`) -- but
+        // shipping it as the default (alongside `video_format.rs`'s codec cap,
+        // which is what actually steers YouTube onto H.264 and therefore onto this
+        // candidate at all) wedged the *entire* daemon on that same real Odroid C2
+        // appliance: casting an ordinary YouTube video left the loading spinner
+        // frozen forever, no error, no recovery short of restarting the service.
+        // `gdb`'s thread-apply-all-bt on the stuck process showed mpv's single
+        // `core` thread parked inside `avcodec_send_packet` -> ffmpeg's v4l2m2m
+        // decoder -> a `poll()` that never returned -- the board's `meson-vdec`
+        // driver (kernel-logged as "from the staging directory, the quality is
+        // unknown") simply stopped producing decoded buffers. Every mpv client
+        // call serializes through that one core thread, so the hang took the
+        // whole daemon down with it, not just that one playback. A bare CLI mpv
+        // given the exact same URL and `--hwdec=v4l2m2m-copy` could *not*
+        // reproduce the hang across repeated manual trials -- consistent with
+        // this being the same kind of real-world flakiness independently reported
+        // for Mali/lima-based Odroid boards ("video playback is not stable, with
+        // many videos needing to be started multiple times until they start
+        // working", `/ai/firstmate/data/castoff-castoff-odroid-c2-deploy-feasibility-nix-39/report.md`)
+        // rather than a deterministic bug this module could special-case around.
+        // Plain software H.264 decode has no such failure mode and is still a
+        // large win over the AV1 this module's codec cap steers *away* from
+        // (measured on the same board: ~117% CPU for H.264 in software, vs. the
+        // ~300-350% AV1 saturated) -- so the cap stays, and the hwdec default
+        // reverts to never touching this driver at all. `CASTOFF_MPV_HWDEC`
+        // remains available for a board (or a future, fixed driver) known not to
+        // have this problem.
         let hwdec = std::env::var("CASTOFF_MPV_HWDEC").unwrap_or_else(|_| "auto-safe".to_string());
         let mpv = Mpv::with_initializer(|init| {
             init.set_property("vo", vo.as_str())?;
@@ -1597,6 +1631,22 @@ fn play_media(
     if let Err(e) = begin_loading() {
         let _ = abort_loading_to_idle(h);
         return Err(e);
+    }
+    // Set just before this `loadfile`, not once at `Player::new`: the
+    // display size it caps to (`video_format::resolve_ytdl_format`'s
+    // `osd-height` read) can change live (e.g. the NixOS VM's
+    // `wlr-randr`-driven follow-resize, see `AGENTS.md`), and re-reading it
+    // fresh on every load is how `overlay.rs` already handles the same
+    // signal. A no-op for direct media (`ytdl_hook` only consults this
+    // property for a URL it resolves at all), so setting it unconditionally
+    // here is harmless for non-YouTube content.
+    let ytdl_format = crate::video_format::resolve_ytdl_format(h.mpv);
+    if let Err(e) = h.mpv.set_property("ytdl-format", ytdl_format.as_str()) {
+        warn!(
+            error = ?e,
+            ytdl_format,
+            "failed to set ytdl-format before loadfile; mpv will use its current/default value"
+        );
     }
     if let Err(e) = h.mpv.command("loadfile", &[target, "replace"]) {
         // Nothing will load, so no async error/restart is coming to take the
@@ -3483,6 +3533,89 @@ mod tests {
             Duration::from_secs(15),
             |mpv| mpv.get_property::<f64>("time-pos").unwrap_or(0.0) > 0.5,
             "playback time-pos to advance",
+        );
+    }
+
+    /// Verifies the actual fix this module exists for: with no hardware
+    /// codec cap, mpv's/`ytdl_hook`'s own default `ytdl-format` prefers AV1
+    /// over H.264 even for this tiny, 240p-only test video (confirmed
+    /// independently outside the daemon by driving plain `yt-dlp`/`mpv`
+    /// directly against the same URL: `yt-dlp -f "bestvideo+bestaudio/best"`
+    /// selects `av01...`) -- exactly the codec the Odroid C2 investigation
+    /// found saturating a weak CPU in software (`dav1d`). Setting
+    /// `CASTOFF_MPV_HW_CODECS=h264` (the override a real board without a
+    /// `/dev/video*` V4L2 M2M node, like this sandbox, would need in place
+    /// of the runtime probe) makes a *second*, otherwise-identical `play()`
+    /// through the real daemon code path (`play_media`'s
+    /// `video_format::resolve_ytdl_format` call, `daemon/src/player.rs`)
+    /// land on H.264 instead -- read back from mpv's own `video-format`
+    /// property, which names the codec mpv actually decoded, not merely
+    /// what `ytdl-format` was programmed to prefer. Requires network access
+    /// and `yt-dlp` on `PATH`, same as its neighbor above.
+    #[test]
+    #[ignore = "requires network access and yt-dlp on PATH; run with `cargo test -- --ignored`"]
+    fn hw_codec_cap_env_override_steers_real_youtube_playback_away_from_av1() {
+        const YOUTUBE_URL: &str = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
+
+        // Baseline: no cap set, so `resolve_hw_codecs` falls through to the
+        // V4L2 probe, which finds nothing on this machine (no `/dev/video*`)
+        // and leaves `ytdl-format` unrestricted.
+        std::env::remove_var("CASTOFF_MPV_HW_CODECS");
+        let baseline_player = headless_player();
+        baseline_player
+            .play(&PlayMessage {
+                url: Some(YOUTUBE_URL.to_string()),
+                ..Default::default()
+            })
+            .expect("play with a youtube url must be accepted");
+        wait_until_timeout(
+            &baseline_player.mpv,
+            Duration::from_secs(30),
+            |mpv| mpv.get_property::<f64>("duration").unwrap_or(0.0) > 0.0,
+            "duration to be known (ytdl_hook resolved a real stream)",
+        );
+        wait_until_timeout(
+            &baseline_player.mpv,
+            Duration::from_secs(15),
+            |mpv| mpv.get_property::<String>("video-format").is_ok(),
+            "video-format to be known",
+        );
+        let baseline_format: String = baseline_player.mpv.get_property("video-format").unwrap();
+        assert_eq!(
+            baseline_format, "av1",
+            "expected the uncapped default to pick this video's AV1 variant \
+             (independently confirmed via a direct yt-dlp/mpv run against the same URL); \
+             got {baseline_format}"
+        );
+        drop(baseline_player);
+
+        // Capped: the override steers the same URL's selection to H.264.
+        std::env::set_var("CASTOFF_MPV_HW_CODECS", "h264");
+        let capped_player = headless_player();
+        capped_player
+            .play(&PlayMessage {
+                url: Some(YOUTUBE_URL.to_string()),
+                ..Default::default()
+            })
+            .expect("play with a youtube url must be accepted");
+        wait_until_timeout(
+            &capped_player.mpv,
+            Duration::from_secs(30),
+            |mpv| mpv.get_property::<f64>("duration").unwrap_or(0.0) > 0.0,
+            "duration to be known (ytdl_hook resolved a real stream)",
+        );
+        wait_until_timeout(
+            &capped_player.mpv,
+            Duration::from_secs(15),
+            |mpv| mpv.get_property::<String>("video-format").is_ok(),
+            "video-format to be known",
+        );
+        let capped_format: String = capped_player.mpv.get_property("video-format").unwrap();
+        std::env::remove_var("CASTOFF_MPV_HW_CODECS");
+        assert_eq!(
+            capped_format, "h264",
+            "CASTOFF_MPV_HW_CODECS=h264 must steer real YouTube playback to an H.264 \
+             variant instead of this video's default AV1 one; got {capped_format}"
         );
     }
 
