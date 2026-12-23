@@ -117,7 +117,7 @@
           doCheck = system != "aarch64-linux";
 
           meta = {
-            description = "castoff TV-box daemon: drives mpv and exposes an FCast-based local control API";
+            description = "Castoff Server for a TV box: drives mpv and exposes an FCast-based local control API";
             license = pkgs.lib.licenses.mit;
             mainProgram = "castoff-daemon";
           };

@@ -43,7 +43,7 @@ nix build .#castoff-daemon
 ./result/bin/castoff-daemon
 ```
 
-The daemon listens for cast commands on `46899` and image uploads on `46900`. It opens its own
+Castoff Server listens for cast commands on `46899` and image uploads on `46900`. It opens its own
 window via whatever display is available (a Wayland session, as on the real appliance, or a
 desktop X11/Wayland session for trying it out on a regular machine).
 
@@ -117,6 +117,6 @@ internals, running a throwaway NixOS VM preview, and the rest of the implementat
   [matthewbauer/nixiosk](https://github.com/matthewbauer/nixiosk) -- the NixOS + Cage kiosk
   pattern this repo's `nix/tv-box.nix` is adapted from.
 - [FCast](https://fcast.org/) / [futo-org/fcast](https://github.com/futo-org/fcast) -- the local
-  control protocol this daemon implements a subset of.
+  control protocol Castoff Server implements a subset of.
 - City data (c) [GeoNames.org](https://www.geonames.org/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
   -- used for offline nearest-city lookup on photo wallpapers.
