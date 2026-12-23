@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Casts to the castoff daemon from a computer: a command-line reproduction of
+# Casts to Castoff Server from a computer: a command-line reproduction of
 # castoff-android's FCastClient.kt command surface (play/pause/resume/stop/
 # seek/volume/ping, the queue extension, and the image-upload+wallpaper
 # extension), for controlling a box or driving manual tests without the
@@ -59,7 +59,7 @@ usage() {
     cat <<'EOF'
 Usage: cast.sh [--host HOST] [--port PORT] [--image-port PORT] <command> [args...]
 
-Controls the castoff daemon over FCast, the same command surface the Android
+Controls Castoff Server over FCast, the same command surface the Android
 app has. Global flags (or CASTOFF_HOST/CASTOFF_PORT/CASTOFF_IMAGE_PORT) must
 come before the command; defaults are 127.0.0.1:46899 (FCast) / :46900 (image
 uploads).

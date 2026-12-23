@@ -2,7 +2,7 @@
 
 # NixOS module for the castoff TV-box appliance: boots straight into Cage
 # (a wlroots-based single-app Wayland kiosk compositor, no desktop
-# environment or display manager) running the castoff daemon as its client.
+# environment or display manager) running Castoff Server as its client.
 # The daemon embeds mpv to play media and spawns Chromium as a second client
 # of the same Cage session to display web pages; Cage stacks the newer
 # client on top, so a cast page covers mpv and taking it down reveals mpv's
@@ -17,7 +17,7 @@
 #
 # This module is the *target-independent* half of the appliance config --
 # everything that doesn't care what's underneath it (Cage/kiosk setup, the
-# castoff-daemon service, audio, firewall, avahi, power trimming). Each
+# Castoff Server, audio, firewall, avahi, power trimming). Each
 # concrete target layers its own hardware/filesystem/bootloader glue on top
 # of this: `nix/tv-box-x86_64.nix` for the generic x86_64-linux placeholders
 # (VM + installable-to-any-"nixos"-labeled-disk), `nix/tv-box-rpi4.nix` for

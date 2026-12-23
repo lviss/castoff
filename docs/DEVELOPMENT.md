@@ -10,7 +10,7 @@ both.
 - **`flake.nix` / `nix/tv-box.nix`** -- a NixOS configuration (`nixosConfigurations.tv-box`, for
   generic `x86_64-linux`) that boots directly into [Cage](https://github.com/cage-kiosk/cage) --
   a wlroots-based Wayland compositor that shows exactly one fullscreen client and nothing else, no
-  desktop environment or display manager -- running the castoff daemon as that one client. Cage
+  desktop environment or display manager -- running Castoff Server as that one client. Cage
   stacks a second, newer client on top when there is one, which is how a cast web page takes the
   screen; see [How webpage (dashboard) display works](#how-webpage-dashboard-display-works).
   `nix/tv-box.nix` holds this target-independent kiosk config; `nix/tv-box-x86_64.nix` layers

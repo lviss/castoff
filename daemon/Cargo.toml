@@ -3,7 +3,7 @@ name = "castoff-daemon"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "TV-box daemon for castoff: drives mpv and exposes an FCast-based control API"
+description = "Castoff Server for a TV box: drives mpv and exposes an FCast-based control API"
 
 [dependencies]
 libmpv2 = "6"

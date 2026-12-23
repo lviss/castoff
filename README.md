@@ -107,7 +107,7 @@ A native Android app -- see [castoff-android](https://github.com/lviss/castoff-a
 
 ## More
 
-This README covers using Castoff Daemon. For how it's built -- the wire protocol, the NixOS packaging
+This README covers using Castoff Server. For how it's built -- the wire protocol, the NixOS packaging
 internals, running a throwaway NixOS VM preview, and the rest of the implementation detail -- see
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) and [`AGENTS.md`](AGENTS.md).
 
