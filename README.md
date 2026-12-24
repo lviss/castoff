@@ -39,13 +39,18 @@ Needs [Nix](https://nixos.org/download) -- no NixOS or special hardware required
 Linux machine with Nix installed:
 
 ```sh
-nix build .#castoff-daemon
-./result/bin/castoff-daemon
+nix build .#castoff-server
+./result/bin/castoff-server
 ```
 
-The daemon listens for cast commands on `46899` and image uploads on `46900`. It opens its own
+Castoff Server listens for cast commands on `46899` and image uploads on `46900`. It opens its own
 window via whatever display is available (a Wayland session, as on the real appliance, or a
 desktop X11/Wayland session for trying it out on a regular machine).
+
+**Updating an already-deployed appliance?** The `castoff-daemon` -> `castoff-server`
+package/binary/flake-attribute rename is not picked up by a `git pull` alone -- a running box
+needs a real redeploy (`nixos-rebuild switch --flake .#<target>`, or a re-flash per below) to
+start running the renamed `castoff-server` binary.
 
 ## Flash a Raspberry Pi 4
 
@@ -107,7 +112,7 @@ A native Android app -- see [castoff-android](https://github.com/lviss/castoff-a
 
 ## More
 
-This README covers using Castoff Daemon. For how it's built -- the wire protocol, the NixOS packaging
+This README covers using Castoff Server. For how it's built -- the wire protocol, the NixOS packaging
 internals, running a throwaway NixOS VM preview, and the rest of the implementation detail -- see
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) and [`AGENTS.md`](AGENTS.md).
 
@@ -117,6 +122,6 @@ internals, running a throwaway NixOS VM preview, and the rest of the implementat
   [matthewbauer/nixiosk](https://github.com/matthewbauer/nixiosk) -- the NixOS + Cage kiosk
   pattern this repo's `nix/tv-box.nix` is adapted from.
 - [FCast](https://fcast.org/) / [futo-org/fcast](https://github.com/futo-org/fcast) -- the local
-  control protocol this daemon implements a subset of.
+  control protocol Castoff Server implements a subset of.
 - City data (c) [GeoNames.org](https://www.geonames.org/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
   -- used for offline nearest-city lookup on photo wallpapers.

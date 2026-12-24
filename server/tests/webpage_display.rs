@@ -3,19 +3,19 @@
 //!
 //! This is deliberately not a mock: it starts a real headless
 //! [Cage](https://github.com/cage-kiosk/cage) session (the same compositor
-//! the appliance runs, see `nix/tv-box.nix`) with the real `castoff-daemon`
+//! the appliance runs, see `nix/tv-box.nix`) with the real `castoff-server`
 //! binary as its client, casts pages and media with real FCast frames over
-//! TCP, lets the *real* Chromium engine the daemon spawns render what it
+//! TCP, lets the *real* Chromium engine the server spawns render what it
 //! routes to the browser, and then asks the compositor for its composited
 //! output over `wlr-screencopy` (`grim`). The assertions are on those pixels --
 //! the cast page's colour fills the screen, and it is gone again once a second
 //! page supersedes it, once media supersedes it, or a `Stop` returns the
-//! screen to the daemon's idle clock -- plus the `PlaybackUpdate` replies and
-//! the daemon's own console, which is where a URL that cannot be rendered is
+//! screen to the server's idle clock -- plus the `PlaybackUpdate` replies and
+//! the server's own console, which is where a URL that cannot be rendered is
 //! reported.
 //!
-//! The cases cover the daemon's own routing decision (a `Play` with no
-//! `container`, see docs/DEVELOPMENT.md's "How the daemon decides between
+//! The cases cover the server's own routing decision (a `Play` with no
+//! `container`, see docs/DEVELOPMENT.md's "How the server decides between
 //! media and a web page"): a local page falls back from the
 //! media attempt to the browser, a direct media file stays with mpv, a YouTube
 //! URL plays as video rather than being mistaken for a web page, an ordinary
@@ -34,7 +34,7 @@
 //! with:
 //!
 //! ```sh
-//! nix develop -c cargo test -p castoff-daemon --test webpage_display -- --ignored --nocapture
+//! nix develop -c cargo test -p castoff-server --test webpage_display -- --ignored --nocapture
 //! ```
 //!
 //! Set `CASTOFF_E2E_BROWSER_FLAGS` to run the engine behind a wrapper adding
@@ -67,7 +67,7 @@ const MEDIA_COLOR: [u8; 3] = [0, 255, 255];
 const VIDEO_YUV: (u8, u8, u8) = (145, 54, 34);
 const VIDEO_COLOR: [u8; 3] = [0, 255, 0];
 
-/// FCast opcodes/bodies this test speaks (see `daemon/src/fcast.rs`).
+/// FCast opcodes/bodies this test speaks (see `server/src/fcast.rs`).
 const OPCODE_PLAY: u8 = 1;
 const OPCODE_RESUME: u8 = 3;
 const OPCODE_STOP: u8 = 4;
@@ -80,7 +80,7 @@ const OPCODE_QUEUE_STATE: u8 = 15;
 /// `Play` while something is already playing only enqueues (see
 /// `Player::is_idle`), so superseding what's on screen now needs an explicit
 /// jump -- see the unit test `a_second_webpage_play_replaces_the_first_engine`
-/// in `daemon/src/player.rs`.
+/// in `server/src/player.rs`.
 const OPCODE_QUEUE_JUMP_FORWARD: u8 = 16;
 const STATE_IDLE: u64 = 0;
 const STATE_PLAYING: u64 = 1;
@@ -92,13 +92,13 @@ const ON_SCREEN_FRACTION: f64 = 0.9;
 
 /// A running appliance-shaped session, torn down on drop.
 struct Session {
-    /// Cage, whose primary client is the daemon under test. Cage does not
+    /// Cage, whose primary client is the server under test. Cage does not
     /// `setsid` its client, and this test starts Cage in its own session, so
-    /// the daemon stays in Cage's process group.
+    /// the server stays in Cage's process group.
     cage: Child,
     runtime_dir: PathBuf,
-    daemon_port: u16,
-    /// Everything the daemon (and mpv, and the browser engine) printed: the
+    server_port: u16,
+    /// Everything the server (and mpv, and the browser engine) printed: the
     /// console is where a URL that cannot be rendered is reported, so tests
     /// assert on it -- see `Session::console`.
     console_log: PathBuf,
@@ -123,8 +123,8 @@ impl Session {
     }
 
     fn connect(&self) -> TcpStream {
-        let stream = TcpStream::connect(("127.0.0.1", self.daemon_port))
-            .expect("connect to the daemon's FCast port");
+        let stream = TcpStream::connect(("127.0.0.1", self.server_port))
+            .expect("connect to the server's FCast port");
         stream
             .set_read_timeout(Some(Duration::from_secs(30)))
             .expect("set read timeout");
@@ -147,7 +147,7 @@ impl Session {
         decode_png_rgb(&path)
     }
 
-    /// Everything the daemon has printed so far (its `tracing` log plus
+    /// Everything the server has printed so far (its `tracing` log plus
     /// mpv's and the browser engine's own stderr).
     fn console(&self) -> String {
         std::fs::read_to_string(&self.console_log).unwrap_or_default()
@@ -176,7 +176,7 @@ impl Session {
     /// The console's last lines, for a test's own evidence output.
     fn print_console_tail(&self) {
         eprintln!(
-            "--- daemon console (tail) ---\n{}\n---",
+            "--- server console (tail) ---\n{}\n---",
             console_tail(&self.console())
         );
     }
@@ -189,7 +189,7 @@ fn console_tail(log: &str) -> String {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // Killing Cage's process group takes down Cage *and* the daemon (its
+        // Killing Cage's process group takes down Cage *and* the server (its
         // primary client, which stays in the same group); the browser is a
         // client of Cage and exits when the compositor's socket goes away.
         //
@@ -212,14 +212,14 @@ fn exclusive_session() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Start Cage (headless wlroots backend) with the daemon under test as its
+/// Start Cage (headless wlroots backend) with the server under test as its
 /// one primary client, on a private `XDG_RUNTIME_DIR` and a free TCP port,
-/// with the daemon's console captured to a file (see `Session::console`).
+/// with the server's console captured to a file (see `Session::console`).
 fn start_session() -> Session {
     start_session_with(&[])
 }
 
-/// [`start_session`] with extra environment for the daemon (e.g. a browser
+/// [`start_session`] with extra environment for the server (e.g. a browser
 /// program that cannot be started, to exercise the "neither way" path).
 fn start_session_with(extra_env: &[(&str, &str)]) -> Session {
     let mpv_pixels_expected = mpv_can_present();
@@ -237,18 +237,18 @@ fn start_session_with(extra_env: &[(&str, &str)]) -> Session {
     std::fs::create_dir_all(&home).expect("create HOME");
     std::fs::set_permissions(&runtime_dir, std::fs::Permissions::from_mode(0o700))
         .expect("chmod XDG_RUNTIME_DIR");
-    let console_log = runtime_dir.join("daemon-console.log");
+    let console_log = runtime_dir.join("server-console.log");
 
-    let daemon_port = free_port();
+    let server_port = free_port();
     let mut command = Command::new("cage");
     command
         .arg("--")
-        .arg(env!("CARGO_BIN_EXE_castoff-daemon"))
+        .arg(env!("CARGO_BIN_EXE_castoff-server"))
         .env("XDG_RUNTIME_DIR", &runtime_dir)
         .env("HOME", &home)
         .env("WLR_BACKENDS", "headless")
         .env("WLR_LIBINPUT_NO_DEVICES", "1")
-        .env("CASTOFF_PORT", daemon_port.to_string())
+        .env("CASTOFF_PORT", server_port.to_string())
         // The captain's box had a generated nix-shell `TMPDIR` ~120 characters
         // deep. Chromium used to build its profile under `TMPDIR`, where the
         // process-singleton socket no longer fit the kernel's unix-socket
@@ -262,18 +262,18 @@ fn start_session_with(extra_env: &[(&str, &str)]) -> Session {
     }
     if !mpv_pixels_expected {
         // Where mpv cannot present (see `mpv_can_present`), keep it off the
-        // video-output probing path that aborts the daemon there.
+        // video-output probing path that aborts the server there.
         command.env("CASTOFF_MPV_VO", "null");
     }
     // Per-test environment wins over the defaults above, so a test can point
-    // the daemon at a browser program that cannot be started, for instance.
+    // the server at a browser program that cannot be started, for instance.
     for (key, value) in extra_env {
         command.env(key, value);
     }
-    // The daemon's, mpv's and Chromium's own logs go to one file: the console
+    // The server's, mpv's and Chromium's own logs go to one file: the console
     // is part of what the feature must get right (a URL that cannot be
     // rendered has to be reported there), and it is the diagnostic trail when
-    // an assertion below fails. The daemon logs through `tracing`, which
+    // an assertion below fails. The server logs through `tracing`, which
     // writes to stderr.
     let console = std::fs::File::create(&console_log).expect("create console log");
     command
@@ -295,13 +295,13 @@ fn start_session_with(extra_env: &[(&str, &str)]) -> Session {
     let session = Session {
         cage,
         runtime_dir,
-        daemon_port,
+        server_port,
         console_log,
         mpv_pixels_expected,
     };
-    wait_for_port(session.daemon_port, Duration::from_secs(20));
+    wait_for_port(session.server_port, Duration::from_secs(20));
     // Harness sanity check: the console this test asserts on must really be
-    // the daemon's console. (It was not, once: the daemon logged to stdout,
+    // the server's console. (It was not, once: the server logged to stdout,
     // which some environments do not forward to a client's redirected fd.)
     session.wait_for_console("FCast control server listening", Duration::from_secs(20));
     session
@@ -331,7 +331,7 @@ fn deep_tmpdir(root: &Path) -> PathBuf {
 /// page-pixel assertions below still run there. Set
 /// `CASTOFF_E2E_SKIP_MPV_PIXELS=1` (as the package's Nix `postCheck` does)
 /// to keep the media step to the state/page assertions instead of failing on
-/// a pixel that this environment can never paint. In that case the daemon
+/// a pixel that this environment can never paint. In that case the server
 /// also runs with `CASTOFF_MPV_VO=null` (see `start_session`), because mpv's
 /// `gpu` output aborts the process inside its own context probing when no
 /// context can be created at all.
@@ -378,7 +378,7 @@ fn wait_for_port(port: u16, timeout: Duration) {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    panic!("the daemon never accepted a connection on port {port}");
+    panic!("the server never accepted a connection on port {port}");
 }
 
 /// A one-page HTTP server on loopback, plus a counter of how many requests it
@@ -465,7 +465,7 @@ fn solid_color_page(color: [u8; 3]) -> String {
     )
 }
 
-/// Write one FCast frame to the daemon.
+/// Write one FCast frame to the server.
 fn write_command(stream: &mut TcpStream, opcode: u8, body: Option<&serde_json::Value>) {
     let body = body.map(|b| b.to_string()).unwrap_or_default();
     let mut frame = Vec::with_capacity(5 + body.len());
@@ -476,7 +476,7 @@ fn write_command(stream: &mut TcpStream, opcode: u8, body: Option<&serde_json::V
     stream.flush().expect("flush FCast frame");
 }
 
-/// Read one `PlaybackUpdate` frame from the daemon, panicking on anything
+/// Read one `PlaybackUpdate` frame from the server, panicking on anything
 /// else -- except `QueueState`, which is skipped: every `Play` in these tests
 /// now also enqueues (see docs/DEVELOPMENT.md's "Queueing (private extension)"), so an
 /// unprompted `QueueState` push can legitimately land interleaved with the
@@ -503,7 +503,7 @@ fn read_playback_update(stream: &mut TcpStream) -> serde_json::Value {
 }
 
 /// Send one FCast frame and drain `PlaybackUpdate` frames until one reports
-/// `state`. The daemon pushes unprompted `PlaybackUpdate` frames onto this same
+/// `state`. The server pushes unprompted `PlaybackUpdate` frames onto this same
 /// connection -- on every state change from any sender, plus a ~1s tick while
 /// playing -- so a command's own reply can sit behind a backlog of pushed
 /// frames; a single read is not enough. Frames are drained until the command's
@@ -529,10 +529,10 @@ fn fcast_state(
     }
 }
 
-/// Send one FCast frame and return the daemon's *fresh* reply, skipping any
+/// Send one FCast frame and return the server's *fresh* reply, skipping any
 /// unprompted frames that were already queued before the command was sent
 /// (they carry an older `generationTime`). Unlike [`fcast_state`] this returns
-/// whatever the daemon currently reports, so callers that need a condition
+/// whatever the server currently reports, so callers that need a condition
 /// re-send until it holds (see `wait_for_status`).
 fn fcast_reply(
     stream: &mut TcpStream,
@@ -642,7 +642,7 @@ fn wait_for_color(session: &Session, expected: [u8; 3], what: &str, timeout: Dur
 }
 
 /// Poll the compositor's output until `color` is gone, and return that
-/// frame. Needed because mpv processes `stop` asynchronously: the daemon's
+/// frame. Needed because mpv processes `stop` asynchronously: the server's
 /// reply arrives once the command is queued, the repaint follows on mpv's
 /// own thread.
 fn wait_for_color_gone(session: &Session, color: [u8; 3], what: &str, timeout: Duration) -> Frame {
@@ -674,7 +674,7 @@ fn frame_of(session: &Session, what: &str) -> Frame {
     session.capture(&what.replace(' ', "-"))
 }
 
-/// Cast a page at the daemon, supersede it with a second page, then with
+/// Cast a page at the server, supersede it with a second page, then with
 /// media, then `Stop` -- the whole lifecycle the task promises, on real
 /// pixels.
 #[test]
@@ -687,7 +687,7 @@ fn casting_a_webpage_puts_that_page_on_screen_and_stop_returns_to_idle() {
     let mut control = session.connect();
 
     // Cast the page exactly as a sender would: `container` says text/html
-    // (see `fcast::PlayMessage::explicit_target`), the daemon owns the rest.
+    // (see `fcast::PlayMessage::explicit_target`), the server owns the rest.
     let reply = fcast_state(
         &mut control,
         OPCODE_PLAY,
@@ -703,7 +703,7 @@ fn casting_a_webpage_puts_that_page_on_screen_and_stop_returns_to_idle() {
         "a cast page must be reported as playing, not idle: {reply}"
     );
 
-    // The browser engine -- not the daemon -- is what fetches the page.
+    // The browser engine -- not the server -- is what fetches the page.
     wait_for_color(
         &session,
         PAGE_COLOR,
@@ -719,7 +719,7 @@ fn casting_a_webpage_puts_that_page_on_screen_and_stop_returns_to_idle() {
     // enqueues (see `Player::is_idle`); jumping forward is what actually
     // swaps the engine, the same way the unit test
     // `a_second_webpage_play_replaces_the_first_engine` in
-    // `daemon/src/player.rs` exercises it, and what the Android task's Next
+    // `server/src/player.rs` exercises it, and what the Android task's Next
     // button will send. Both engines share one Chromium profile, so the
     // replacement must only start once the first is gone: a replacement
     // started while the first still holds the profile's ProcessSingleton
@@ -804,7 +804,7 @@ fn casting_a_webpage_puts_that_page_on_screen_and_stop_returns_to_idle() {
     };
     let _ = after_media;
 
-    // Stop returns the screen to the daemon's idle behaviour: the page's
+    // Stop returns the screen to the server's idle behaviour: the page's
     // pixels are gone for good.
     let reply = fcast_state(
         &mut control,
@@ -837,13 +837,13 @@ fn casting_a_webpage_puts_that_page_on_screen_and_stop_returns_to_idle() {
     assert_eq!(
         page_requests.load(Ordering::SeqCst),
         settled,
-        "the daemon must not re-fetch the page without a reason"
+        "the server must not re-fetch the page without a reason"
     );
 }
 
 /// Send a `Resume` (which replies with a `PlaybackUpdate`) until the reply
 /// satisfies `pred`, polling every 250ms; returns that reply. `Resume` is
-/// used because *any* command replies with the daemon's current playback
+/// used because *any* command replies with the server's current playback
 /// state, which is how a sender observes whether media is really playing.
 fn wait_for_status(
     control: &mut TcpStream,
@@ -893,8 +893,8 @@ fn wait_for_frame(
     }
 }
 
-/// The daemon's own routing decision, over the real wire: a sender that knows
-/// only a URL casts a *web page*. The daemon tries mpv first, and when that
+/// The server's own routing decision, over the real wire: a sender that knows
+/// only a URL casts a *web page*. The server tries mpv first, and when that
 /// attempt fails it puts the page's pixels on screen in the browser engine --
 /// reporting the failed attempt and the fallback on the console, with the
 /// timing the failed attempt costs.
@@ -937,7 +937,7 @@ fn unclassified_page_reaches_the_browser_after_a_failed_media_attempt() {
     );
     assert!(
         page_requests.load(Ordering::SeqCst) >= 1,
-        "the browser engine (not the daemon) must have fetched the page"
+        "the browser engine (not the server) must have fetched the page"
     );
     let console = session.console();
     assert!(
@@ -953,7 +953,7 @@ fn unclassified_page_reaches_the_browser_after_a_failed_media_attempt() {
     session.print_console_tail();
 }
 
-/// Regression for the daemon's routing when mpv expands a submitted URL into a
+/// Regression for the server's routing when mpv expands a submitted URL into a
 /// playlist: an unrouted `.m3u` Play is media (mpv plays its entries), and a
 /// *later* unrouted page Play must still fall back to the browser even though
 /// mpv reports `StartFile`/`FileLoaded`/`EndFile` for the playlist's own
@@ -979,7 +979,7 @@ fn unclassified_playlist_then_page_displays_the_page() {
     let session = start_session();
     let mut control = session.connect();
 
-    // Unrouted playlist URL: the daemon tries it as media first, and mpv
+    // Unrouted playlist URL: the server tries it as media first, and mpv
     // expands and plays it.
     let reply = fcast_state(
         &mut control,
@@ -1005,8 +1005,8 @@ fn unclassified_playlist_then_page_displays_the_page() {
     );
 
     // Supersede it with an unrouted page. mpv stops the playlist's entry first
-    // (an `EndFile` for an entry the daemon never submitted), then fails to
-    // load the page; the daemon must still fall back.
+    // (an `EndFile` for an entry the server never submitted), then fails to
+    // load the page; the server must still fall back.
     let reply = fcast_state(
         &mut control,
         OPCODE_PLAY,
@@ -1047,7 +1047,7 @@ fn unclassified_playlist_then_page_displays_the_page() {
 }
 
 /// A direct media file URL the sender did not classify stays on the media
-/// path: the daemon's first attempt *is* the answer, so mpv keeps playing and
+/// path: the server's first attempt *is* the answer, so mpv keeps playing and
 /// the browser engine never starts. The file is a real video (`y4m`) served
 /// over real HTTP with no video MIME type -- mpv/ffmpeg sniff it by content.
 #[test]
@@ -1108,7 +1108,7 @@ fn unclassified_direct_media_url_plays_as_media() {
 
 /// The trap the captain called out: a YouTube watch URL *is* `text/html` as
 /// far as HTTP is concerned, so a Content-Type probe would misroute it. With
-/// the daemon's media-first decision it plays as video, `yt-dlp` resolving a
+/// the server's media-first decision it plays as video, `yt-dlp` resolving a
 /// real stream (a plausible duration) and mpv advancing through it. Needs the
 /// network and `yt-dlp`, so it reports and returns where neither is available.
 #[test]

@@ -2,7 +2,7 @@
 //! `DateTimeDigitized` as the closest equivalent) and GPS location for
 //! idle-screen display -- see `idle_screen.rs`'s wallpaper detail label. The
 //! date is deliberately never the file's filesystem creation/modification
-//! time: that reflects when the daemon stored the upload, not when the
+//! time: that reflects when the server stored the upload, not when the
 //! photo was taken. The location is resolved offline via `geocode.rs`; see
 //! `location_label`.
 

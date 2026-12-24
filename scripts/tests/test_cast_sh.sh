@@ -106,7 +106,7 @@ test_upload_image() {
 
     local id
     id="$(jq -r '.id' <<<"$out")"
-    assert_eq "upload-image prints the daemon's returned id" "test-id-1" "$id"
+    assert_eq "upload-image prints the server's returned id" "test-id-1" "$id"
 }
 
 assert_contains() {

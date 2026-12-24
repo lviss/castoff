@@ -93,7 +93,7 @@ impl IdleSettings {
     /// Persist these settings to `path` via write-then-rename, same as
     /// `queue::Queue::save`. A no-op when `path` is `None`; failures are
     /// logged, not propagated, since a setting that can't be saved should not
-    /// stop the daemon from applying it for the rest of this run.
+    /// stop the server from applying it for the rest of this run.
     fn save(&self, path: Option<&Path>) {
         let Some(path) = path else { return };
         if let Err(e) = self.try_save(path) {
@@ -148,7 +148,7 @@ impl SettingsStore {
 /// Default idle-settings persistence file: `idle_settings.json` under the
 /// same state directory the play queue uses
 /// (`queue::default_state_dir`) -- one state-directory knob for the whole
-/// daemon, not one per subsystem. `None` when that resolves to nothing; the
+/// server, not one per subsystem. `None` when that resolves to nothing; the
 /// settings then stay in-memory only for that run.
 pub fn default_state_path() -> Option<PathBuf> {
     crate::queue::default_state_dir().map(|dir| dir.join(STATE_FILE_NAME))

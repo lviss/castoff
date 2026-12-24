@@ -1,9 +1,9 @@
 //! The play queue: items queued after (or as) the currently playing one, and
-//! the daemon's position within it -- see docs/DEVELOPMENT.md's "Queueing
+//! the server's position within it -- see docs/DEVELOPMENT.md's "Queueing
 //! (private extension)" for the wire contract and `player.rs` for how `Player::play`
 //! decides between playing an item immediately and only enqueueing it.
 //!
-//! Persisted as JSON so the queue survives a daemon restart (see
+//! Persisted as JSON so the queue survives a server restart (see
 //! `default_state_path`); `Player::build` reloads it at startup, and every
 //! mutation in `player.rs` is followed by a `save` call. A restart does not
 //! resume playback on its own -- only the queue's contents and position are
@@ -256,7 +256,7 @@ impl Queue {
     /// nothing there yet (first run), `path` is `None` (no writable state
     /// directory could be resolved -- see `default_state_path`), the file
     /// can't be read, or its contents don't parse. A corrupt or foreign state
-    /// file must never stop the daemon from starting, only cost it the
+    /// file must never stop the server from starting, only cost it the
     /// remembered queue.
     pub fn load(path: Option<&Path>) -> Self {
         let Some(path) = path else {
@@ -307,8 +307,8 @@ impl Queue {
     }
 }
 
-/// The daemon's state directory, resolved (first match wins):
-/// 1. `CASTOFF_STATE_DIR` -- explicit override, matching this daemon's other
+/// The server's state directory, resolved (first match wins):
+/// 1. `CASTOFF_STATE_DIR` -- explicit override, matching this server's other
 ///    `CASTOFF_*` env knobs.
 /// 2. `STATE_DIRECTORY` -- set automatically by systemd when the unit
 ///    declares `StateDirectory=` (see `nix/tv-box.nix`'s `cage-tty1`
@@ -321,7 +321,7 @@ impl Queue {
 /// `None` when none of these resolve (no `HOME` either). Shared by
 /// `default_state_path` (the queue's own JSON file) and `images.rs`'s
 /// `ImageStore::from_env`, so there is one state-directory knob for the
-/// whole daemon, not one per subsystem.
+/// whole server, not one per subsystem.
 pub fn default_state_dir() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("CASTOFF_STATE_DIR") {
         return Some(PathBuf::from(dir));
