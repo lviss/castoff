@@ -855,6 +855,12 @@ to fill the SD card on first boot, so there's no separate `nixos-anywhere`/`disk
 around a Vulkan swapchain allocation failure on this board's GPU driver -- see that file's comment
 on the setting for the root cause.
 
+The `castoff-daemon` -> `castoff-server` rename changed this package's attribute name, output
+name and binary name; an appliance already deployed from an older checkout of this flake keeps
+running the old `castoff-daemon` binary until it is actually redeployed (`nixos-rebuild switch
+--flake .#<target>` for an in-place NixOS host, or a fresh re-flash per README.md for the Pi 4
+SD-image path) -- pulling the renamed source alone has no effect on a running system.
+
 The server's own test suite (`cargo test`, including the Cage/Chromium end-to-end test) is skipped
 for the `aarch64-linux` build specifically -- `x86_64-linux` still runs its full test suite
 unchanged. Running that test binary under QEMU user-mode emulation is unreliable for verification

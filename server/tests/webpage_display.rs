@@ -97,7 +97,7 @@ struct Session {
     /// the server stays in Cage's process group.
     cage: Child,
     runtime_dir: PathBuf,
-    daemon_port: u16,
+    server_port: u16,
     /// Everything the server (and mpv, and the browser engine) printed: the
     /// console is where a URL that cannot be rendered is reported, so tests
     /// assert on it -- see `Session::console`.
@@ -123,7 +123,7 @@ impl Session {
     }
 
     fn connect(&self) -> TcpStream {
-        let stream = TcpStream::connect(("127.0.0.1", self.daemon_port))
+        let stream = TcpStream::connect(("127.0.0.1", self.server_port))
             .expect("connect to the server's FCast port");
         stream
             .set_read_timeout(Some(Duration::from_secs(30)))
@@ -239,7 +239,7 @@ fn start_session_with(extra_env: &[(&str, &str)]) -> Session {
         .expect("chmod XDG_RUNTIME_DIR");
     let console_log = runtime_dir.join("server-console.log");
 
-    let daemon_port = free_port();
+    let server_port = free_port();
     let mut command = Command::new("cage");
     command
         .arg("--")
@@ -248,7 +248,7 @@ fn start_session_with(extra_env: &[(&str, &str)]) -> Session {
         .env("HOME", &home)
         .env("WLR_BACKENDS", "headless")
         .env("WLR_LIBINPUT_NO_DEVICES", "1")
-        .env("CASTOFF_PORT", daemon_port.to_string())
+        .env("CASTOFF_PORT", server_port.to_string())
         // The captain's box had a generated nix-shell `TMPDIR` ~120 characters
         // deep. Chromium used to build its profile under `TMPDIR`, where the
         // process-singleton socket no longer fit the kernel's unix-socket
@@ -295,11 +295,11 @@ fn start_session_with(extra_env: &[(&str, &str)]) -> Session {
     let session = Session {
         cage,
         runtime_dir,
-        daemon_port,
+        server_port,
         console_log,
         mpv_pixels_expected,
     };
-    wait_for_port(session.daemon_port, Duration::from_secs(20));
+    wait_for_port(session.server_port, Duration::from_secs(20));
     // Harness sanity check: the console this test asserts on must really be
     // the server's console. (It was not, once: the server logged to stdout,
     // which some environments do not forward to a client's redirected fd.)

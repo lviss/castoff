@@ -47,6 +47,11 @@ Castoff Server listens for cast commands on `46899` and image uploads on `46900`
 window via whatever display is available (a Wayland session, as on the real appliance, or a
 desktop X11/Wayland session for trying it out on a regular machine).
 
+**Updating an already-deployed appliance?** The `castoff-daemon` -> `castoff-server`
+package/binary/flake-attribute rename is not picked up by a `git pull` alone -- a running box
+needs a real redeploy (`nixos-rebuild switch --flake .#<target>`, or a re-flash per below) to
+start running the renamed `castoff-server` binary.
+
 ## Flash a Raspberry Pi 4
 
 This builds a complete, ready-to-boot SD card image -- flash it and the Pi boots straight into the
