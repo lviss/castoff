@@ -171,8 +171,8 @@
         echo; echo "--- journalctl -b -u cage-tty1.service ---"
         journalctl --no-pager -b -u cage-tty1.service || true
 
-        echo; echo "--- journalctl -b -u castoff-daemon (castoff-daemon runs as cage-tty1's own client process, not its own unit -- this is expected to be empty; its own log lines are in the cage-tty1 journal above) ---"
-        journalctl --no-pager -b -u castoff-daemon || true
+        echo; echo "--- journalctl -b -u castoff-server (castoff-server runs as cage-tty1's own client process, not its own unit -- this is expected to be empty; its own log lines are in the cage-tty1 journal above) ---"
+        journalctl --no-pager -b -u castoff-server || true
 
         echo; echo "--- ip addr ---"
         ip addr || true

@@ -15,7 +15,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const DEFAULT_PORT: u16 = 46899;
 pub const MAX_PACKET_SIZE: usize = 32 * 1024;
-/// FCast protocol version this daemon implements (see docs.fcast.org/protocol/v2).
+/// FCast protocol version this server implements (see docs.fcast.org/protocol/v2).
 pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +36,7 @@ pub enum Opcode {
     Pong = 13,
     // --- castoff private extension: the play queue. FCast v2 itself has no
     // queue concept; these opcodes live beyond its reserved 0-13 range, on
-    // this daemon's own single-user control API (see docs/DEVELOPMENT.md's
+    // this server's own single-user control API (see docs/DEVELOPMENT.md's
     // "Queueing (private extension)"). Every message shape is documented on its own
     // struct below.
     /// sender -> receiver: ask for the current queue; replies `QueueState`.
@@ -85,7 +85,7 @@ pub enum Opcode {
     /// reply to either `RequestIdleSettings` or `SetIdleSettings`.
     IdleSettingsUpdate = 24,
     // --- castoff private extension: directional/select remote navigation
-    // for a Jellyfin page (`daemon/src/jellyfin.rs`). Jellyfin's own
+    // for a Jellyfin page (`server/src/jellyfin.rs`). Jellyfin's own
     // `GeneralCommand` vocabulary already includes `MoveUp`/`MoveDown`/
     // `MoveLeft`/`MoveRight`/`Select`/`Back` as first-class server-defined
     // values, dispatched inside a logged-in jellyfin-web tab exactly like a
@@ -259,8 +259,8 @@ impl PlayMessage {
     /// ([docs.fcast.org/protocol/v2](https://docs.fcast.org/protocol/v2)
     /// documents it as "The MIME type (video/mp4)"), so a sender that sets it
     /// stays in control: a web MIME type ([`WEBPAGE_CONTAINERS`]) means the
-    /// browser, anything else means mpv. A `None` return means the daemon
-    /// decides for itself (see docs/DEVELOPMENT.md's "How the daemon decides
+    /// browser, anything else means mpv. A `None` return means the server
+    /// decides for itself (see docs/DEVELOPMENT.md's "How the server decides
     /// between media and a web page" and `Player::play`) --
     /// which is what lets a sender that only knows a URL cast media, YouTube
     /// and web pages alike.
@@ -330,7 +330,7 @@ pub struct PlaybackErrorMessage {
 
 /// castoff private extension (see `Opcode::QueueState`): one item in the play
 /// queue, as shown to a sender (e.g. the Android app's queue list).
-/// Deliberately smaller than what the daemon actually replays a queued item
+/// Deliberately smaller than what the server actually replays a queued item
 /// with -- the queue itself stores the original `PlayMessage` (`queue.rs`) --
 /// since a sender's list only needs enough to display and identify each
 /// entry, not `volume`/`speed`/`headers`.
@@ -354,12 +354,12 @@ pub struct QueueItemMessage {
     #[serde(default)]
     pub duration_secs: Option<f64>,
     /// A thumbnail for this item, if one is available, as a URL the
-    /// Android app loads directly -- the daemon never fetches, proxies or
+    /// Android app loads directly -- the server never fetches, proxies or
     /// generates one itself. Two sources populate this: a YouTube URL's own
     /// `yt-dlp`-resolved thumbnail (an absolute URL on YouTube's CDN, same
     /// async/optional contract as `title`), or -- for a queue entry that
     /// plays a previously-uploaded image directly (see docs/DEVELOPMENT.md's
-    /// "Image uploads (private extension)") -- an HTTP path into this daemon's own
+    /// "Image uploads (private extension)") -- an HTTP path into this server's own
     /// `GET /images/<id>` route, resolved synchronously when the item is
     /// queued since no lookup is needed. Absent for anything else (a
     /// Jellyfin tab, or a plain media URL with no resolvable thumbnail); the
@@ -373,7 +373,7 @@ pub struct QueueItemMessage {
 /// connected sender whenever the queue changes (an item is added, playback
 /// auto-advances past one, or a client jumps forward/backward) -- the same
 /// push-on-change model `PlaybackUpdate` already uses (see docs/DEVELOPMENT.md's
-/// Design principles and `daemon/src/main.rs`'s `push_updates`).
+/// Design principles and `server/src/main.rs`'s `push_updates`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueStateMessage {
@@ -426,7 +426,7 @@ pub struct SetIdleSettingsMessage {
     pub twenty_four_hour_clock: bool,
     /// How long, in seconds, each idle-screen picture is shown before
     /// rotating to the next one. The Android app presents a fixed set of
-    /// choices (10/30/60/300/600/1800), but the daemon itself accepts any
+    /// choices (10/30/60/300/600/1800), but the server itself accepts any
     /// value, the same way `SetVolumeMessage`/`SetSpeedMessage` accept any
     /// `f64` rather than enforcing a fixed set of levels.
     pub picture_duration_secs: u32,
@@ -445,7 +445,7 @@ pub struct IdleSettingsUpdateMessage {
 /// castoff private extension (see `Opcode::RemoteCommand`): a
 /// directional/select command, matching Jellyfin's own `GeneralCommand`
 /// vocabulary (`MediaBrowser.Model/Session/GeneralCommandType.cs`) 1:1 since
-/// that is the only consumer today -- see `daemon/src/jellyfin.rs`.
+/// that is the only consumer today -- see `server/src/jellyfin.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemoteCommand {
     MoveUp,
@@ -504,7 +504,7 @@ mod tests {
 
     /// The `container` MIME type is what routes a `Play` between mpv (media)
     /// and the browser engine (web pages); see `explicit_target`'s doc
-    /// comment. `None` means the daemon decides for itself.
+    /// comment. `None` means the server decides for itself.
     #[test]
     fn play_container_mime_type_is_an_explicit_target_override() {
         for container in [
@@ -547,7 +547,7 @@ mod tests {
         }
 
         // No `container`, an empty one, or nothing but MIME parameters: the
-        // sender did not say, so the daemon decides (see `Player::play`).
+        // sender did not say, so the server decides (see `Player::play`).
         for container in [None, Some(""), Some("   "), Some("; charset=utf-8")] {
             let msg = PlayMessage {
                 container: container.map(str::to_string),
@@ -557,7 +557,7 @@ mod tests {
             assert_eq!(
                 msg.explicit_target(),
                 None,
-                "container {container:?} must leave the decision to the daemon"
+                "container {container:?} must leave the decision to the server"
             );
         }
     }

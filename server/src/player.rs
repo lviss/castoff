@@ -57,7 +57,7 @@ pub struct Player {
     /// painted over playing video. The asynchronous fallback in
     /// `spawn_async_event_watcher` takes it too.
     operation: Arc<Mutex<()>>,
-    /// The in-flight `loadfile` submission and the daemon's own
+    /// The in-flight `loadfile` submission and the server's own
     /// media-vs-web-page decision for it (`Play`s whose sender did not
     /// classify the URL); see `Routing`.
     routing: Arc<Mutex<Routing>>,
@@ -138,7 +138,7 @@ pub struct Player {
     /// The three background watcher threads' handles (the idle screen's eof
     /// watcher, `spawn_async_event_watcher`'s and
     /// `spawn_lifecycle_watcher`'s). Joined by `Player`'s test-only `Drop`
-    /// impl; production never reads this (the daemon holds one `Player` for
+    /// impl; production never reads this (the server holds one `Player` for
     /// its whole process lifetime, so these threads simply run until
     /// process exit). Each watcher holds either the shared `mpv` handle or
     /// its own `create_client`-derived one and only returns on
@@ -197,7 +197,7 @@ struct QueueHandles {
 struct Load {
     /// The URL handed to mpv.
     url: String,
-    /// The sender did not classify the URL, so this load is the daemon's own
+    /// The sender did not classify the URL, so this load is the server's own
     /// media-vs-web-page probe and may fall back to the browser if it never
     /// loads.
     probing: bool,
@@ -253,7 +253,7 @@ enum Resolution {
     PlaybackError(String, Option<QueueRollback>),
 }
 
-/// The daemon's media-vs-web-page decision in flight: the newest `loadfile`
+/// The server's media-vs-web-page decision in flight: the newest `loadfile`
 /// submission that mpv has not finished with.
 ///
 /// Attribution is by mpv's own `playlist_entry_id`, never by submission
@@ -367,8 +367,8 @@ impl Player {
     pub fn new() -> Result<Self> {
         // `CASTOFF_MPV_VO` is a troubleshooting/test knob: on a host where mpv
         // cannot create a GPU context at all, its `gpu` video output aborts
-        // the whole daemon inside mpv's context probing (an mpv assertion,
-        // not a castoff one). Pointing this at `null` keeps the daemon alive
+        // the whole server inside mpv's context probing (an mpv assertion,
+        // not a castoff one). Pointing this at `null` keeps the server alive
         // there; the appliance's default stays hardware-accelerated `gpu`.
         let vo = std::env::var("CASTOFF_MPV_VO").unwrap_or_else(|_| "gpu".to_string());
         // `CASTOFF_MPV_GPU_CONTEXT` is the counterpart knob, for a machine
@@ -398,7 +398,7 @@ impl Player {
         // `/ai/firstmate/data/castoff-odroid-c2-youtube-stutter/report.md`) -- but
         // shipping it as the default (alongside `video_format.rs`'s codec cap,
         // which is what actually steers YouTube onto H.264 and therefore onto this
-        // candidate at all) wedged the *entire* daemon on that same real Odroid C2
+        // candidate at all) wedged the *entire* server on that same real Odroid C2
         // appliance: casting an ordinary YouTube video left the loading spinner
         // frozen forever, no error, no recovery short of restarting the service.
         // `gdb`'s thread-apply-all-bt on the stuck process showed mpv's single
@@ -407,7 +407,7 @@ impl Player {
         // driver (kernel-logged as "from the staging directory, the quality is
         // unknown") simply stopped producing decoded buffers. Every mpv client
         // call serializes through that one core thread, so the hang took the
-        // whole daemon down with it, not just that one playback. A bare CLI mpv
+        // whole server down with it, not just that one playback. A bare CLI mpv
         // given the exact same URL and `--hwdec=v4l2m2m-copy` could *not*
         // reproduce the hang across repeated manual trials -- consistent with
         // this being the same kind of real-world flakiness independently reported
@@ -442,7 +442,7 @@ impl Player {
             // mpv's own default is 5 seconds (verified against the pinned
             // 0.41.0: `--list-options` shows `--image-display-duration`
             // "Double (0 to inf) (default: 5)"), after which mpv reaches
-            // end-of-file on its own -- which would trigger this daemon's
+            // end-of-file on its own -- which would trigger this server's
             // queue auto-advance (`player.rs`'s `auto_advance_queue`, wired
             // through the idle-screen eof watcher) exactly as if the sender
             // had queued something after it. An image queue item must
@@ -456,7 +456,7 @@ impl Player {
             // only consults this property when it has detected the input as
             // a single still image.
             init.set_property("image-display-duration", "inf")?;
-            // Print mpv's own warning/error log lines to the daemon's stderr
+            // Print mpv's own warning/error log lines to the server's stderr
             // (journald/console on the appliance). libmpv defaults to
             // `terminal=no`, so without this a failed asynchronous load --
             // e.g. `[ffmpeg] https: HTTP error 403 Forbidden` from a YouTube
@@ -498,9 +498,9 @@ impl Player {
     }
 
     /// `from_mpv` with a caller-supplied browser program, so tests can drive
-    /// the daemon's real process orchestration (spawn, supersede, terminate,
+    /// the server's real process orchestration (spawn, supersede, terminate,
     /// spontaneous exit) without a compositor or a real engine -- the engine
-    /// itself is covered end-to-end by `daemon/tests/webpage_display.rs`. No
+    /// itself is covered end-to-end by `server/tests/webpage_display.rs`. No
     /// queue persistence (`state_path: None`): most tests don't care about it
     /// and every test in this one process would otherwise share (and
     /// clobber) the same default state file. `with_browser_and_state` is for
@@ -1017,7 +1017,7 @@ impl Player {
     }
 
     /// Clear whatever idle screen is currently shown, if any. Not called by
-    /// the daemon itself outside of tests any more: `play_media` (a free
+    /// the server itself outside of tests any more: `play_media` (a free
     /// function since the play queue was added) hides the idle screen via
     /// its own `Handles` directly. Kept as a `Player` method for tests that
     /// drive idle-screen state without a full `Play`.
@@ -1027,7 +1027,7 @@ impl Player {
     }
 
     /// The idle screen currently shown, or `None` while actively playing.
-    /// Not read anywhere in the daemon itself today; exists so tests can
+    /// Not read anywhere in the server itself today; exists so tests can
     /// observe idle-screen state without inferring it from mpv properties.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn idle_screen(&self) -> Option<IdleScreen> {
@@ -1050,7 +1050,7 @@ impl Player {
         self.webpage.is_active()
     }
 
-    /// Whether the loading spinner is currently up. Not read by the daemon
+    /// Whether the loading spinner is currently up. Not read by the server
     /// itself; exists so tests can observe loading state directly.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn loading_overlay_active(&self) -> bool {
@@ -1073,7 +1073,7 @@ impl Player {
 
         let should_play_now = self.is_idle();
         // Resolved synchronously (no lookup needed) when `msg.url` is a
-        // `file://` path into this daemon's own `ImageStore` -- an uploaded
+        // `file://` path into this server's own `ImageStore` -- an uploaded
         // image queued as a playable item, not just tagged wallpaper (see
         // `ImageStore::thumbnail_path_for_file_url`'s doc comment). `None`
         // for anything else, including a YouTube URL, whose thumbnail (if
@@ -1194,7 +1194,7 @@ impl Player {
     /// running), fading the old video out and the idle clock in rather than
     /// cutting straight to it, and taking a displayed web page down too
     /// (waiting for the engine to be gone) so the screen really is the
-    /// daemon's again when this returns. A Stop while already idle and not
+    /// server's again when this returns. A Stop while already idle and not
     /// loading is a no-op transition (just re-asserts the clock), so it
     /// doesn't blink the screen.
     ///
@@ -1529,7 +1529,7 @@ impl Drop for Player {
 
 /// `msg`'s validity as a `Play`, independent of whether it ends up playing
 /// immediately or only queued (see `Player::play`): a webpage target needs a
-/// `url`, and the media path (explicit or the daemon's own probe) needs a
+/// `url`, and the media path (explicit or the server's own probe) needs a
 /// `url` or rejects inline `content`-only messages outright (not yet
 /// supported -- see docs/DEVELOPMENT.md's Design principles).
 fn validate_play_message(msg: &PlayMessage) -> Result<()> {
@@ -1582,18 +1582,18 @@ fn execute_play(
         // it and can never resolve an older probe.
         Some(PlayTarget::Media) => play_media(h, msg, false, queue_rollback),
         // The sender did not say (the common case: an app that only knows a
-        // URL). The daemon decides for itself: try mpv first -- which is
+        // URL). The server decides for itself: try mpv first -- which is
         // what makes YouTube, every other yt-dlp-supported source and plain
         // media work with no client help -- and let
         // `spawn_async_event_watcher` hand the URL to the browser if that
         // attempt fails before the file loads. See docs/DEVELOPMENT.md's
-        // "How the daemon decides between media and a web page".
+        // "How the server decides between media and a web page".
         None => play_media(h, msg, true, queue_rollback),
     }
 }
 
 /// The media path: hand `msg`'s URL to mpv. `probing` is true when the
-/// sender did not classify the URL, i.e. this load is the daemon's own
+/// sender did not classify the URL, i.e. this load is the server's own
 /// media-vs-web-page probe (see `Routing`). `queue_rollback`, if this load is
 /// the play queue's new current item, travels with the submission so a
 /// later async failure (see `spawn_async_event_watcher`) can undo the
@@ -1705,7 +1705,7 @@ fn play_media(
 }
 
 /// Hand the screen to the browser engine (`webpage`) while keeping the
-/// daemon's own idle machinery running behind it: mpv stops (decode pipeline
+/// server's own idle machinery running behind it: mpv stops (decode pipeline
 /// dormant, boat power) and shows the idle clock, which is what Cage reveals
 /// again when the page is stopped -- or when the engine exits by itself.
 fn play_webpage(h: &Handles, url: &str) -> Result<()> {
@@ -1713,13 +1713,13 @@ fn play_webpage(h: &Handles, url: &str) -> Result<()> {
     // browser installed) is reported to the sender and leaves mpv's
     // playback (if any) untouched.
     h.webpage.show(url, h.jellyfin.controls(url))?;
-    // If this page's origin turns out to be a Jellyfin server the daemon
+    // If this page's origin turns out to be a Jellyfin server the server
     // isn't already logged into, this starts that login dance in the
     // background (see `jellyfin.rs`'s module doc comment) -- never here on
     // this call stack, since it can block for minutes waiting on a human.
     crate::jellyfin::maybe_start_login(h.jellyfin, h.webpage, h.operation, url);
-    // The inverse case: the daemon is already logged in (durable
-    // `jellyfin.json`), but a daemon restart gave the browser a fresh,
+    // The inverse case: the server is already logged in (durable
+    // `jellyfin.json`), but a server restart gave the browser a fresh,
     // empty profile with no session of its own -- see
     // `maybe_restore_session`'s doc comment.
     crate::jellyfin::maybe_restore_session(h.jellyfin, h.webpage, url);
@@ -2022,7 +2022,7 @@ fn run_metadata_lookup(
     let _ = queue_tx.send_replace(queue_state_message(queue, webpage, jellyfin, placeholder_active));
 }
 
-/// Kicks off [`run_metadata_lookup`] for `msg`, scoped to URLs the daemon
+/// Kicks off [`run_metadata_lookup`] for `msg`, scoped to URLs the server
 /// recognizes as YouTube (`metadata::is_youtube_url`) so a Jellyfin or
 /// local-file queue entry never shells out to `yt-dlp`; called
 /// unconditionally from `Player::play` otherwise. In production
@@ -2162,7 +2162,7 @@ fn snapshot_status(
 ///
 /// - The error belongs to the submitted load, that load was a probe (a `Play`
 ///   whose sender did not say what the URL is, see `Routing`), and it never
-///   loaded: it answers the daemon's own question -- this URL is not media --
+///   loaded: it answers the server's own question -- this URL is not media --
 ///   so the URL is handed to the browser engine instead, logged at `warn`
 ///   because it is a normal outcome for a web page.
 /// - Otherwise (an explicit media `Play`, or a load that had already loaded)
@@ -2170,14 +2170,14 @@ fn snapshot_status(
 ///   `describe_playback_error`'s plain-language reason next to mpv's own log
 ///   line (printed because `terminal=yes`, see `new()`), so the console
 ///   always says what went wrong instead of leaving a silent black screen.
-/// - An error for an entry the daemon did not submit -- a load a newer `Play`
+/// - An error for an entry the server did not submit -- a load a newer `Play`
 ///   superseded, or an extra entry mpv expanded a playlist URL into -- belongs
 ///   to no tracked submission, so it cannot be attributed to the URL the
-///   daemon is now on and is logged at `debug` by entry id alone.
+///   server is now on and is logged at `debug` by entry id alone.
 ///
 /// This blocks on mpv's event queue (`mpv_wait_event(-1.0)`) rather than
 /// polling, so it costs nothing until mpv actually has something to report,
-/// consistent with the daemon's power-efficiency design principle. It uses
+/// consistent with the server's power-efficiency design principle. It uses
 /// a second client handle from `Mpv::create_client` (its own independent
 /// event queue onto the same player core, and therefore an independent
 /// handle commands can still be issued from) so it never contends with the
@@ -2306,17 +2306,17 @@ fn spawn_async_event_watcher(
                                 rollback,
                             );
                         }
-                        // An error for an entry the daemon did not submit
+                        // An error for an entry the server did not submit
                         // (a load a newer Play superseded, or an extra entry
                         // mpv expanded a playlist URL into): it belongs to no
                         // tracked submission, so it is not a playback error
-                        // for the URL the daemon is now on and must not be
+                        // for the URL the server is now on and must not be
                         // logged as one.
                         None => debug!(
                             playlist_entry_id = end.playlist_entry_id,
                             error = ?error,
                             reason = describe_playback_error(&error),
-                            "mpv reported a load error for an entry the daemon is no longer \
+                            "mpv reported a load error for an entry the server is no longer \
                              tracking (a superseded load or a playlist entry it expanded); see \
                              the mpv log line(s) above for the underlying cause"
                         ),
@@ -2336,7 +2336,7 @@ fn spawn_async_event_watcher(
     Ok(handle)
 }
 
-/// The daemon's own routing decision came back "not media": display `url` in
+/// The server's own routing decision came back "not media": display `url` in
 /// the browser engine instead, keeping the console honest about both the
 /// failed attempt and the outcome.
 ///
@@ -2375,7 +2375,7 @@ fn fall_back_to_browser(
             error = %e,
             media_error = ?mpv_error,
             "URL could not be played as media and could not be displayed as a web page \
-             either; the screen is back to the daemon's idle clock"
+             either; the screen is back to the server's idle clock"
         );
         revert_queue_position(
             queue.queue,
@@ -2679,9 +2679,9 @@ mod tests {
     /// Writes an executable stub standing in for the browser engine: it
     /// appends `"<pid> <argv...>"` to `stub.log` and then runs `body` (e.g.
     /// `sleep 300` to be terminated later, or `exit 0` to vanish). Lets these
-    /// tests drive the daemon's real process orchestration -- spawn,
+    /// tests drive the server's real process orchestration -- spawn,
     /// supersede, terminate, spontaneous exit -- without a compositor; the
-    /// real engine is covered end-to-end by `daemon/tests/webpage_display.rs`.
+    /// real engine is covered end-to-end by `server/tests/webpage_display.rs`.
     fn stub_browser(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
 
@@ -2817,7 +2817,7 @@ mod tests {
     }
 
     /// A `Play` the way a client that only knows a URL sends it: no
-    /// `container`, so the daemon decides the route itself.
+    /// `container`, so the server decides the route itself.
     fn unclassified_play(url: &str) -> PlayMessage {
         PlayMessage {
             url: Some(url.to_string()),
@@ -3137,7 +3137,7 @@ mod tests {
     /// ends, so a poll only wins if something (e.g. `yt-dlp` being on `PATH`,
     /// which is *not* true in the Nix build sandbox) happens to delay the
     /// failure. Answering `500` then fails the load with an error, which is
-    /// what the daemon's media-vs-web-page decision keys on.
+    /// what the server's media-vs-web-page decision keys on.
     ///
     /// Returns the port, a receiver that yields whenever a request arrives,
     /// and the gate that lets the held requests be answered.
@@ -3198,7 +3198,7 @@ mod tests {
         let url = format!("http://127.0.0.1:{port}/does-not-exist.mp4");
         let msg = PlayMessage {
             // An explicit media MIME type keeps this on the media path -- an
-            // *unclassified* Play would instead be routed by the daemon, see
+            // *unclassified* Play would instead be routed by the server, see
             // `unclassified_play_tries_media_before_falling_back_to_the_browser`.
             container: Some("video/mp4".to_string()),
             url: Some(url.clone()),
@@ -3227,7 +3227,7 @@ mod tests {
     }
 
     /// The status watch must hold the current state even while no sender is
-    /// connected (the daemon is the only writer between connections). Tokio's
+    /// connected (the server is the only writer between connections). Tokio's
     /// `watch::Sender::send` leaves the watched value unchanged when there are
     /// zero receivers, so a sender that connects mid-playback would otherwise
     /// be seeded with a stale `Idle` and never corrected during steady play.
@@ -3488,7 +3488,7 @@ mod tests {
     }
 
     /// Verifies real YouTube playback end-to-end through mpv's built-in
-    /// `ytdl_hook` (see docs/DEVELOPMENT.md's "How YouTube playback works"): no daemon
+    /// `ytdl_hook` (see docs/DEVELOPMENT.md's "How YouTube playback works"): no server
     /// code shells out to `yt-dlp` itself, mpv's bundled Lua script does,
     /// automatically, for any URL it doesn't recognize as directly playable.
     /// Requires network access and `yt-dlp` on `PATH` (already the case in
@@ -3539,15 +3539,15 @@ mod tests {
     /// Verifies the actual fix this module exists for: with no hardware
     /// codec cap, mpv's/`ytdl_hook`'s own default `ytdl-format` prefers AV1
     /// over H.264 even for this tiny, 240p-only test video (confirmed
-    /// independently outside the daemon by driving plain `yt-dlp`/`mpv`
+    /// independently outside the server by driving plain `yt-dlp`/`mpv`
     /// directly against the same URL: `yt-dlp -f "bestvideo+bestaudio/best"`
     /// selects `av01...`) -- exactly the codec the Odroid C2 investigation
     /// found saturating a weak CPU in software (`dav1d`). Setting
     /// `CASTOFF_MPV_HW_CODECS=h264` (the override a real board without a
     /// `/dev/video*` V4L2 M2M node, like this sandbox, would need in place
     /// of the runtime probe) makes a *second*, otherwise-identical `play()`
-    /// through the real daemon code path (`play_media`'s
-    /// `video_format::resolve_ytdl_format` call, `daemon/src/player.rs`)
+    /// through the real server code path (`play_media`'s
+    /// `video_format::resolve_ytdl_format` call, `server/src/player.rs`)
     /// land on H.264 instead -- read back from mpv's own `video-format`
     /// property, which names the codec mpv actually decoded, not merely
     /// what `ytdl-format` was programmed to prefer. Requires network access
@@ -4128,7 +4128,7 @@ mod tests {
     /// server. Without a relaunch, that first session would never get the
     /// TV user agent and every `RemoteCommand` in it would be a silent
     /// no-op until the page happened to be cast again. The real, observable
-    /// fix is that the daemon relaunches the still-displayed page itself,
+    /// fix is that the server relaunches the still-displayed page itself,
     /// with the TV user agent, once the probe confirms it.
     ///
     /// The probe-then-relaunch dance is fast enough (a handful of
@@ -4838,7 +4838,7 @@ mod tests {
     /// uses one `--user-data-dir`, and Chromium admits one browser per profile
     /// (ProcessSingleton). A replacement started while the incumbent still
     /// holds the profile's lock aborts or defers to the incumbent -- which the
-    /// daemon then terminates -- so the sender's page never appears. The
+    /// server then terminates -- so the sender's page never appears. The
     /// replacement must therefore only be started once the incumbent has
     /// actually exited. Observed directly: while the first engine is lingering
     /// in its SIGTERM handler, the second must not yet have been spawned.
@@ -4980,7 +4980,7 @@ mod tests {
         );
     }
 
-    /// If the engine exits by itself (a crash), the daemon must notice
+    /// If the engine exits by itself (a crash), the server must notice
     /// without any incoming command and be idle again -- the clock Cage
     /// reveals was already on screen behind the page.
     #[test]
@@ -4999,7 +4999,7 @@ mod tests {
         }
         assert!(
             !player.webpage_active(),
-            "the daemon must notice the engine exited on its own"
+            "the server must notice the engine exited on its own"
         );
         assert_eq!(player.status().state, PlaybackState::Idle);
         assert_eq!(player.idle_screen(), Some(IdleScreen::Clock));
@@ -5010,7 +5010,7 @@ mod tests {
     /// loaded. The old design attributed `FileLoaded` by position, so a page
     /// `Play` whose loadfile was submitted while the previous load's
     /// `FileLoaded` was still queued lost its own probe and was never handed
-    /// to the browser -- a black screen for a URL the daemon is required to
+    /// to the browser -- a black screen for a URL the server is required to
     /// display as a page.
     #[test]
     fn stale_file_loaded_resolves_its_own_load_not_a_newer_probe() {
@@ -5035,7 +5035,7 @@ mod tests {
         );
     }
 
-    /// An error for an entry the daemon did not submit -- a playlist mpv
+    /// An error for an entry the server did not submit -- a playlist mpv
     /// expanded, or a superseded load -- resolves nothing: only the entry the
     /// submitted `loadfile` created can drive the routing decision.
     #[test]
@@ -5168,12 +5168,12 @@ mod tests {
     /// Regression test for the playlist misattribution that position-based
     /// attribution could not prevent: mpv expands a submitted `.m3u` into
     /// playlist entries of its own and reports `StartFile`/`FileLoaded`/
-    /// `EndFile` for them, none of which belongs to a `loadfile` the daemon
+    /// `EndFile` for them, none of which belongs to a `loadfile` the server
     /// submitted. Those events must not resolve a newer page `Play`'s probe --
-    /// otherwise the page the daemon is required to display is left on a
+    /// otherwise the page the server is required to display is left on a
     /// black screen. The event order mirrors real mpv, and the behaviour is
     /// covered end to end by
-    /// `daemon/tests/webpage_display.rs::unclassified_playlist_then_page_displays_the_page`.
+    /// `server/tests/webpage_display.rs::unclassified_playlist_then_page_displays_the_page`.
     #[test]
     fn playlist_entry_events_do_not_swallow_the_next_probes_fallback() {
         const LIST: &str = "http://127.0.0.1:1/list.m3u";
@@ -5255,7 +5255,7 @@ mod tests {
         );
     }
 
-    /// The daemon's own routing: a `Play` with no `container` goes to mpv
+    /// The server's own routing: a `Play` with no `container` goes to mpv
     /// first (the media path -- what makes YouTube and every other
     /// yt-dlp-supported source work with no client help), and when that
     /// attempt fails before the file loads, the same URL is handed to the
@@ -5302,7 +5302,7 @@ mod tests {
         assert_eq!(player.idle_screen(), Some(IdleScreen::Clock));
     }
 
-    /// Regression test for a `Play` the daemon routed to the media path that
+    /// Regression test for a `Play` the server routed to the media path that
     /// started playing and then failed: the load is marked as media as soon as
     /// mpv reports the file loaded, so a later failure is never re-routed to
     /// the browser.
@@ -5356,7 +5356,7 @@ mod tests {
         );
     }
 
-    /// The other half of the daemon's decision: when the URL *is* playable
+    /// The other half of the server's decision: when the URL *is* playable
     /// media, the browser engine is never started. This is the YouTube-shaped
     /// case -- a source mpv/yt-dlp can play must not be re-routed.
     #[test]
@@ -5703,7 +5703,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(750));
         assert!(
             !player.webpage_active(),
-            "a Stop must cancel the daemon's own routing decision"
+            "a Stop must cancel the server's own routing decision"
         );
         assert!(
             !dir.join("stub.log").exists(),
@@ -5842,7 +5842,7 @@ mod tests {
     /// A load that fails must not leave the spinner up (the console error
     /// report is the real feedback for failure): the overlay clears and the
     /// idle clock comes back. Uses an unresolvable host so the load fails
-    /// asynchronously, which is the path this daemon's own error logger covers.
+    /// asynchronously, which is the path this server's own error logger covers.
     #[test]
     fn failed_load_clears_loading_overlay_and_returns_to_idle_clock() {
         let player = headless_player();
@@ -5871,7 +5871,7 @@ mod tests {
     /// resolves), but the failure itself only surfaces asynchronously, well
     /// after that position was already broadcast and persisted. The queue
     /// must not go on reporting a failed load as the current item once the
-    /// daemon settles back on the idle clock.
+    /// server settles back on the idle clock.
     #[test]
     fn queue_position_reverts_after_an_async_load_failure() {
         let player = headless_player();
@@ -5911,7 +5911,7 @@ mod tests {
     /// black. mpv can end an incomplete/corrupted/interrupted remote source at
     /// EOF with no error code (mpv `client.h`, `MPV_END_FILE_REASON_EOF`).
     ///
-    /// This daemon runs mpv with `keep-open=yes`, under which a *normal* EOF
+    /// This server runs mpv with `keep-open=yes`, under which a *normal* EOF
     /// emits no `END_FILE` at all (the idle clock's `eof-reached` property
     /// watcher handles it instead); confirmed empirically. An
     /// EOF-before-`PlaybackRestart` load end could not be produced end-to-end
@@ -6060,7 +6060,7 @@ mod tests {
         );
     }
 
-    /// When the current item reaches genuine end-of-file, the daemon must
+    /// When the current item reaches genuine end-of-file, the server must
     /// automatically start the next queued item instead of falling back to
     /// the idle clock (see `auto_advance_queue`).
     #[test]
@@ -6379,7 +6379,7 @@ mod tests {
     }
 
     /// Same as above, but with nothing queued after the deleted image: the
-    /// daemon must fall back to the idle clock, same as auto-advance
+    /// server must fall back to the idle clock, same as auto-advance
     /// finding no next item.
     #[test]
     fn deleting_the_only_queued_image_while_playing_returns_to_the_idle_clock() {
@@ -6788,7 +6788,7 @@ mod tests {
             .expect("second core must still work");
     }
 
-    /// The queue (its items and current position) must survive a daemon
+    /// The queue (its items and current position) must survive a server
     /// restart: `Player::build` reloads whatever `Queue::save` last wrote.
     /// Simulates the restart by dropping one `Player` and constructing a
     /// fresh one against the same state file, exactly as `main` would after

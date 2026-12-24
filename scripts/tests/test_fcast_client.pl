@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # Pure unit tests for scripts/lib/fcast-client.pl's framing and
-# queue-reply-skip logic: no daemon, no network -- frames are built/read
+# queue-reply-skip logic: no server, no network -- frames are built/read
 # against in-memory scalar filehandles. Run with: perl scripts/tests/test_fcast_client.pl
 use strict;
 use warnings;

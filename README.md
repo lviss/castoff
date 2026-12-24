@@ -39,8 +39,8 @@ Needs [Nix](https://nixos.org/download) -- no NixOS or special hardware required
 Linux machine with Nix installed:
 
 ```sh
-nix build .#castoff-daemon
-./result/bin/castoff-daemon
+nix build .#castoff-server
+./result/bin/castoff-server
 ```
 
 Castoff Server listens for cast commands on `46899` and image uploads on `46900`. It opens its own

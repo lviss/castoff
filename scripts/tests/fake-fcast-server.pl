@@ -1,10 +1,10 @@
 #!/usr/bin/env perl
-# A throwaway stand-in for the daemon's FCast TCP port, used only by
+# A throwaway stand-in for the server's FCast TCP port, used only by
 # scripts/tests/test_cast_sh.sh to drive cast.sh end to end without a real
-# daemon. Binds an ephemeral port (so parallel test runs never collide),
+# server. Binds an ephemeral port (so parallel test runs never collide),
 # writes it to --port-file so the test script can read it back, accepts
 # exactly one connection, reads (and discards) the one request frame a real
-# daemon would also have consumed, then plays back --scenario's scripted
+# server would also have consumed, then plays back --scenario's scripted
 # reply frames.
 use strict;
 use warnings;
@@ -34,7 +34,7 @@ close($pf);
 
 my $client = $listener->accept or die "accept failed: $!\n";
 binmode($client);
-my $request = read_frame($client);    # the one request a real daemon would consume.
+my $request = read_frame($client);    # the one request a real server would consume.
 
 if ( $scenario eq 'ping' ) {
     write_frame( $client, 13, '' );    # Pong
@@ -46,7 +46,7 @@ elsif ( $scenario eq 'echo-request' ) {
     write_frame( $client, 13, $request->{body} );
 }
 elsif ( $scenario eq 'queue-skip' ) {
-    # Mirrors ClearQueue's real daemon behavior: a PlaybackUpdate is
+    # Mirrors ClearQueue's real server behavior: a PlaybackUpdate is
     # published first (stopping playback), then the QueueState reply --
     # exactly the interleaving cast.sh's queue commands must read past.
     write_frame( $client, 6,  '{"generationTime":1,"state":0}' );

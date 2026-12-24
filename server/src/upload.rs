@@ -4,7 +4,7 @@
 //! list and fetch back what it (or a previous session) has stored.
 //!
 //! FCast's own wire format caps a frame at 32 KiB (`fcast.rs`'s doc
-//! comment), nowhere near enough for a phone photo, and this daemon only
+//! comment), nowhere near enough for a phone photo, and this server only
 //! ever implements FCast as a private single-user protocol anyway (see
 //! `queue.rs`'s doc comment) -- so rather than inventing a chunked-frame
 //! extension to FCast, images travel over ordinary local HTTP instead, on
@@ -44,7 +44,7 @@ const MAX_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
 /// background thread nobody is watching -- the same contract `main.rs`'s
 /// `TcpListener::bind` for the FCast port already has. The accept loop itself
 /// runs on its own thread (`tiny_http::Server` is a synchronous, blocking
-/// API, not a `tokio` one) for the daemon's lifetime; production never joins
+/// API, not a `tokio` one) for the server's lifetime; production never joins
 /// it, the same as every other `main.rs`-spawned background task.
 pub fn spawn(
     images: Arc<ImageStore>,

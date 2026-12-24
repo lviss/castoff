@@ -15,9 +15,9 @@
 //!
 //! # How the login itself happens
 //!
-//! The daemon never calls `/QuickConnect/Initiate` itself. `localStorage`
+//! The server never calls `/QuickConnect/Initiate` itself. `localStorage`
 //! (where jellyfin-web keeps its login) is strictly origin-scoped, so no
-//! page the daemon serves from its own origin could write it for the
+//! page the server serves from its own origin could write it for the
 //! Jellyfin server's -- the only way to get the *browser tab's own* session
 //! logged in is to let jellyfin-web run its *own* Quick Connect flow inside
 //! itself. `maybe_start_login`/`login_via_browser_tab` drive that flow via a
@@ -34,10 +34,10 @@
 //! how they were obtained.
 //!
 //! The browser tab's own device id (read back the same way) is what makes
-//! this work: the credentials the daemon uses for its REST calls are for
+//! this work: the credentials the server uses for its REST calls are for
 //! *the same device* jellyfin-web registered its session under, so
 //! `GET /Sessions?DeviceId=<that id>` resolves to the tab's own session --
-//! there is no separate "daemon device" identity to keep in sync with it.
+//! there is no separate "server device" identity to keep in sync with it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -58,7 +58,7 @@ use crate::webpage::WebpageController;
 /// see this module's doc comment).
 const CLIENT_NAME: &str = "castoff";
 
-/// How long a single Jellyfin REST call may take before this daemon gives up
+/// How long a single Jellyfin REST call may take before this server gives up
 /// on it. Generous but bounded: a hung server must not wedge a `Player`
 /// method (these all run on `spawn_blocking`, see `main.rs`, but a stuck
 /// thread there is still a real resource leak over time).
@@ -102,7 +102,7 @@ pub(crate) struct JellyfinCredentials {
     /// REST call below presents this exact id in its own `Authorization`
     /// header and uses it to find the tab's session
     /// (`GET /Sessions?DeviceId=...`) -- see this module's doc comment for
-    /// why there is no separate daemon-chosen device id.
+    /// why there is no separate server-chosen device id.
     pub(crate) device_id: String,
     /// The server's own system id (`window.ApiClient.serverId()`), read back
     /// alongside the other fields. Only used by `maybe_restore_session` to
@@ -110,7 +110,7 @@ pub(crate) struct JellyfinCredentials {
     /// (`Credentials.Servers[].Id`, confirmed from the archived
     /// `jellyfin-apiclient-javascript`'s `connectionManager.js`:
     /// `getServerInfo`/`getLastUsedServer` both key servers by this exact
-    /// field) after a daemon restart wipes the browser's own session -- see
+    /// field) after a server restart wipes the browser's own session -- see
     /// that function's doc comment. `#[serde(default)]` so a `jellyfin.json`
     /// written before this field existed still loads (session restoration
     /// just stays a no-op for it; the REST client itself never needed this).
@@ -150,7 +150,7 @@ fn ticks_to_secs(ticks: i64) -> f64 {
 /// The origin (`scheme://host[:port]`) of `url`, for comparing a displayed
 /// page's URL against a Jellyfin server's base URL without pulling in a full
 /// URL-parsing crate -- matches `webpage.rs`'s own "small, manual, good
-/// enough for this daemon's own URLs" style (see its `validate_url`).
+/// enough for this server's own URLs" style (see its `validate_url`).
 fn origin_of(url: &str) -> Option<&str> {
     let after_scheme = url.find("://").map(|i| i + 3)?;
     let authority_end = url[after_scheme..]
@@ -289,7 +289,7 @@ impl JellyfinSession {
 
     /// `DeviceId` here is `creds.device_id` -- the *browser tab's own*
     /// device id, read back from the login that produced `creds` -- not a
-    /// separate identity of the daemon's own (see this module's doc
+    /// separate identity of the server's own (see this module's doc
     /// comment for why there is no such thing).
     fn auth_header(&self, creds: &JellyfinCredentials) -> String {
         format!(
@@ -568,7 +568,7 @@ const CREDENTIALS_STORAGE_KEY: &str = "jellyfin_credentials";
 /// Whether the displayed tab's own `window.ApiClient` is already set --
 /// i.e. jellyfin-web itself has already restored (or is restoring) a login
 /// from its *own* storage, the ordinary case for every `Play` after the
-/// first one in a daemon's lifetime (the browser profile, and its
+/// first one in a server's lifetime (the browser profile, and its
 /// `localStorage`, is shared across every `show()` call within one process
 /// -- see `maybe_restore_session`'s doc comment). `false` is the one signal
 /// that function needs to act on: a fresh, empty profile with no session in
@@ -601,7 +601,7 @@ fn restore_session_js(creds: &JellyfinCredentials) -> String {
             "ManualAddress": creds.server_url,
             "DateLastAccessed": date_last_accessed,
             // ConnectionMode.Manual (`connectionManager.js`) -- matches how
-            // this daemon's own REST client always talks to `server_url`
+            // this server's own REST client always talks to `server_url`
             // directly, never via local/remote network discovery.
             "LastConnectionMode": 2,
         }]
@@ -610,14 +610,14 @@ fn restore_session_js(creds: &JellyfinCredentials) -> String {
     format!("localStorage.setItem('{CREDENTIALS_STORAGE_KEY}', {js_literal})")
 }
 
-/// Jellyfin login survives a daemon restart (`jellyfin.json`'s whole point),
+/// Jellyfin login survives a server restart (`jellyfin.json`'s whole point),
 /// but the *browser's* own session does not: `webpage.rs`'s
 /// `Browser::profile_dir` is `castoff-browser-<pid>-<seq>` under `/tmp`,
-/// keyed by the daemon's own (new, every restart) pid, so a fresh process
+/// keyed by the server's own (new, every restart) pid, so a fresh process
 /// gets a fresh, empty profile and jellyfin-web's own `localStorage` is
-/// empty even though the daemon's REST client still has a perfectly valid
+/// empty even though the server's REST client still has a perfectly valid
 /// token. Left alone, the displayed tab sits at its login screen while the
-/// daemon's `Pause`/`SetVolume`/etc. calls keep succeeding against a session
+/// server's `Pause`/`SetVolume`/etc. calls keep succeeding against a session
 /// nothing is actually watching, and `remote_command` fails outright
 /// (`resolve_session` finds no session registered for the stored device id).
 ///
@@ -630,20 +630,20 @@ fn restore_session_js(creds: &JellyfinCredentials) -> String {
 /// `getLastUsedServer`/`validateAuthentication`/`onAuthenticated`) picks up
 /// the existing token and re-establishes the session itself -- the same
 /// mechanism a real browser's own session-restore-on-reload already is,
-/// just seeded by the daemon rather than by a previous page visit.
+/// just seeded by the server rather than by a previous page visit.
 /// `validateAuthentication` re-checks the token against the server
 /// (`GET /System/Info` with `X-MediaBrowser-Token`) before trusting it, so a
 /// token Jellyfin has since revoked server-side falls back to the login
 /// screen exactly as it would for a real user, rather than wedging on a
 /// dead token. Not independently round-tripped against a live server (this
-/// daemon never calls Jellyfin's own bootstrap endpoints itself, by design
+/// server never calls Jellyfin's own bootstrap endpoints itself, by design
 /// -- see this module's doc comment); the mechanism is the one
 /// `jellyfin-web`'s own source already documents using for exactly this.
 ///
 /// Only acts when `jellyfin.controls(url)` is true (there is nothing
 /// durable to restore otherwise -- that case is `maybe_start_login`'s) and
 /// the just-shown tab's own `window.ApiClient` is unset (`HAS_API_CLIENT_JS`):
-/// within one daemon lifetime the browser profile is shared across every
+/// within one server lifetime the browser profile is shared across every
 /// `show()` call, so every `Play` after the first already carries its own
 /// live session and this stays correctly a no-op (no reload flicker on the
 /// common path). A `jellyfin.json` persisted before `server_id` existed
@@ -717,7 +717,7 @@ pub(crate) fn maybe_restore_session(
             warn!(error = %e, "failed to restore the Jellyfin session into the displayed page's own storage");
             return;
         }
-        info!("restored Jellyfin's own browser session from durable credentials after a daemon restart");
+        info!("restored Jellyfin's own browser session from durable credentials after a server restart");
         // Reloading tears down this CDP session (the renderer's execution
         // context goes away mid-navigation), so a read error/timeout on
         // this specific call is the expected shape of success here, not a
@@ -747,7 +747,7 @@ const READ_CREDENTIALS_JS: &str = "({ accessToken: window.ApiClient.accessToken(
 /// Authenticate dance and shows the code in its own dialog, so nothing here
 /// needs to display one -- then wait for a human to approve it elsewhere
 /// and read back the token/user/device id that flow already obtained. See
-/// this module's doc comment for why the daemon never calls Jellyfin's
+/// this module's doc comment for why the server never calls Jellyfin's
 /// Quick Connect REST endpoints itself.
 ///
 /// Blocks for up to [`QUICK_CONNECT_BUTTON_TIMEOUT`] plus
@@ -1812,7 +1812,7 @@ mod tests {
         maybe_restore_session(&session, &webpage, "http://jellyfin.lan/web/index.html");
     }
 
-    /// The common case for every `Play` after the first one in a daemon's
+    /// The common case for every `Play` after the first one in a server's
     /// lifetime: the browser profile (and its `localStorage`) is shared
     /// across `show()` calls, so the tab already has its own live session
     /// and nothing needs restoring. Scripting the mock with exactly one
@@ -1850,7 +1850,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The real fix (review-7): after a daemon restart, `jellyfin.json`
+    /// The real fix (review-7): after a server restart, `jellyfin.json`
     /// still has valid durable credentials but the browser's own profile is
     /// fresh and has no session (`window.ApiClient` unset) -- this is the
     /// one case that must inject the stored credentials and reload.

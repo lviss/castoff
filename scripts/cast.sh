@@ -38,7 +38,7 @@ HOST="${CASTOFF_HOST:-127.0.0.1}"
 PORT="${CASTOFF_PORT:-46899}"
 IMAGE_PORT="${CASTOFF_IMAGE_PORT:-46900}"
 
-# FCast opcodes this talks, matching daemon/src/fcast.rs's Opcode enum.
+# FCast opcodes this talks, matching server/src/fcast.rs's Opcode enum.
 OPCODE_PLAY=1
 OPCODE_PAUSE=2
 OPCODE_RESUME=3
@@ -87,7 +87,7 @@ currently accepts one, e.g. a displayed Jellyfin page):
 
 Images (castoff private extension; upload travels over HTTP, not FCast):
   upload-image FILE [--content-type TYPE] [--display] [--wallpaper]
-            uploads FILE, printing the daemon's {id,url,container}; with
+            uploads FILE, printing the server's {id,url,container}; with
             --display, also plays it immediately; with --wallpaper, also
             tags it for idle-screen wallpaper rotation
   set-wallpaper ID [--untag]
@@ -257,7 +257,7 @@ cmd_queue_jump() {
 }
 
 # Maps a human-friendly direction to RemoteCommandMessage's command value
-# (daemon/src/fcast.rs's RemoteCommand enum), used by cmd_remote.
+# (server/src/fcast.rs's RemoteCommand enum), used by cmd_remote.
 remote_command_name() {
     case "$1" in
         up) echo "MoveUp" ;;
@@ -283,8 +283,8 @@ cmd_remote() {
 }
 
 # Best-effort Content-Type guess from a file's extension, for upload-image
-# when --content-type isn't given. The daemon only checks the type starts
-# with "image/" (daemon/src/upload.rs), so an exact subtype match isn't
+# when --content-type isn't given. The server only checks the type starts
+# with "image/" (server/src/upload.rs), so an exact subtype match isn't
 # essential, but a sensible one keeps the uploaded file openable elsewhere.
 guess_content_type() {
     local file="$1"
@@ -322,13 +322,13 @@ cmd_upload_image() {
     resp="$(curl -sS -X POST --data-binary "@$file" -H "Content-Type: $content_type" \
         "http://$HOST:$IMAGE_PORT/images")" \
         || die "upload to http://$HOST:$IMAGE_PORT/images failed"
-    echo "$resp" | jq . || die "upload-image: daemon did not return JSON: $resp"
+    echo "$resp" | jq . || die "upload-image: server did not return JSON: $resp"
 
     local id url container
     id="$(jq -r '.id // empty' <<<"$resp")"
     url="$(jq -r '.url // empty' <<<"$resp")"
     container="$(jq -r '.container // empty' <<<"$resp")"
-    [[ -n "$id" ]] || die "upload-image: daemon's response had no id: $resp"
+    [[ -n "$id" ]] || die "upload-image: server's response had no id: $resp"
 
     if [[ "$display" -eq 1 ]]; then
         local play_body reply

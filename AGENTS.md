@@ -9,7 +9,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - `flake.nix` pins `nixpkgs` to `nixos-25.11` deliberately: `libmpv2` requires Rust's
   `edition2024`, which needs Cargo/rustc >= 1.85; `nixos-24.11`'s toolchain is too old and fails
   with "feature `edition2024` is required". It also has a `nixpkgs-unstable` input used for
-  exactly one package, `yt-dlp` (the daemon's runtime `PATH` wrapper and the dev shell). Reason:
+  exactly one package, `yt-dlp` (the server's runtime `PATH` wrapper and the dev shell). Reason:
   `nixos-25.11`'s yt-dlp (2026.06.09) auto-selects YouTube's `android_vr` player client for some
   videos, whose signed stream URLs the CDN answers with HTTP 403 → mpv reports
   `MPV_ERROR_NOTHING_TO_PLAY`; `nixos-unstable`'s (2026.08.19) selects `visionos` and plays the
@@ -77,21 +77,21 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   client-API behavior, not a signal that the core shut down. Any event-watcher loop built on
   `wait_event` must treat `None` as "loop and wait again," and only stop on an explicit
   `Event::Shutdown`; treating `None` as shutdown makes the watcher silently exit after its first
-  spurious wakeup (see `daemon/src/idle_screen.rs`'s eof-watcher).
+  spurious wakeup (see `server/src/idle_screen.rs`'s eof-watcher).
 - mpv's OSD (`show-text`/`osd-overlay`) has no read-back property to confirm what's currently
   displayed, and `screenshot`/`screenshot-to-file` fail outright while mpv is idle (no file
   loaded) even with `force-window=yes` — confirmed empirically, there's no headless (no
   GPU/display) way to assert on rendered idle-screen pixels. Tests covering idle-screen-type
-  behavior (`daemon/src/player.rs`'s idle-screen test) instead assert on real mpv command
+  behavior (`server/src/player.rs`'s idle-screen test) instead assert on real mpv command
   success/failure plus real state transitions (e.g. `eof-reached`), not pixels. For a one-off
-  *visual* check there is a path: run the daemon/mpv under `Xvfb` with a real `vo`
+  *visual* check there is a path: run the server/mpv under `Xvfb` with a real `vo`
   (`--gpu-context=x11egl`, `LIBGL_ALWAYS_SOFTWARE=1`) and capture the X root window
   (`import -window root`, or `x11grab` from `nixpkgs#ffmpeg-full` — the default `nixpkgs#ffmpeg`
   is built `--disable-libxcb` and has no x11grab). `screenshot-to-file` does *not* include
   `osd-overlay` overlays, and `vo=null` cannot screenshot at all, which is why the automated tests
   stay headless. That Xvfb capture is how the loading spinner and start/stop fades were verified
   end-to-end; it needs a display, so it stays a manual evidence step, not a test.
-- The loading spinner and start/stop fade live in `daemon/src/overlay.rs`, drawing through the same
+- The loading spinner and start/stop fade live in `server/src/overlay.rs`, drawing through the same
   `osd-overlay` ASS path as the idle clock (not a second rendering stack). It owns overlay ids
   9100 (fade rect) / 9101 (spinner); the idle clock keeps 9000/9001, so don't reuse those.
   IMPORTANT: mpv stacks `osd-overlay` layers by **recency, not by id** (empirically verified) --
@@ -156,7 +156,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   over its JSON IPC socket (`--input-ipc-server`): content registered that way never actually
   composited on screen in a headless wlroots session, even though mpv accepted every command, while
   `show-text` (a different, always-on-top OSD message path) composited fine in the same session --
-  a real discrepancy, still unexplained, between CLI-mpv-plus-manual-IPC and the daemon's own
+  a real discrepancy, still unexplained, between CLI-mpv-plus-manual-IPC and the server's own
   `libmpv2`-embedded `osd-overlay` calls specifically. The reliable way to reproduce/verify this
   class of bug headlessly (no GPU/X server needed, confirmed working in a sandbox with no Xvfb)
   is driving the real `libmpv2` code path directly: start a headless wlroots Cage session
@@ -165,12 +165,12 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   `gpu-context=wayland`) calling the real overlay-drawing function, set a non-16:9 output size with
   `wlr-randr --output <name> --custom-mode <W>x<H>` (not part of this project's runtime or dev-shell
   closure, but installable standalone via `nix shell nixpkgs#wlr-randr`) against the same Cage
-  session, and capture with `grim` -- the same primitives `daemon/tests/webpage_display.rs` already
+  session, and capture with `grim` -- the same primitives `server/tests/webpage_display.rs` already
   uses for its own real-pixel e2e assertions, recombined for an overlay-shape question instead of a
   browser-engine one. Sleep briefly after creating the `Mpv` handle before drawing/reading
   `osd-width`/`osd-height`: both read back as unrealized/`0` until the compositor actually maps the
   window, which does not happen synchronously with `Mpv::with_initializer` returning.
-- YouTube playback needs no daemon-side code: mpv's built-in `ytdl_hook` Lua script (same core in
+- YouTube playback needs no server-side code: mpv's built-in `ytdl_hook` Lua script (same core in
   both CLI mpv and `libmpv2`) auto-detects non-direct-media URLs and shells out to `yt-dlp` on
   `PATH`, unconditionally, with no libmpv init tweaks required — see docs/DEVELOPMENT.md's "How YouTube
   playback works". `yt-dlp` is a runtime-only dependency: the packaged `nix build` binary gets it
@@ -179,7 +179,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   `yt-dlp` in `packages` for the same
   reason -- `inputsFrom` only pulls a package's buildInputs/nativeBuildInputs, never its
   `postFixup` wrapping, so the dev shell needs its own copy or `cargo build`/`cargo run` there
-  silently lack `yt-dlp` on `PATH`. Its one real (non-mocked) test in `daemon/src/player.rs`
+  silently lack `yt-dlp` on `PATH`. Its one real (non-mocked) test in `server/src/player.rs`
   (`real_youtube_url_resolves_and_plays_via_ytdl_hook`) needs network, so it's `#[ignore]`d — the
   `nix build`/`nix flake check` sandbox has no network. Run it manually with
   `nix develop -c cargo test -- --ignored` (yt-dlp is already on `PATH` there).
@@ -206,18 +206,18 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   match and is ignored, so it can neither clear nor consume a newer `Play`'s routing probe. Only a
   probe that never loaded falls back to the browser; an error that matches no submission belongs to
   no tracked load, so it is logged at `debug` by entry id alone and is never attributed to the URL
-  the daemon is now on (see docs/DEVELOPMENT.md's "How YouTube playback works"). `FileLoaded` has no id of its
+  the server is now on (see docs/DEVELOPMENT.md's "How YouTube playback works"). `FileLoaded` has no id of its
   own, so it is attributed through the `StartFile` that precedes it.
-- `daemon/src/video_format.rs` caps YouTube's `ytdl-format` to the display size and a
-  runtime-detected hardware-decodable codec list (see its own doc comment); `daemon/src/player.rs`'s
+- `server/src/video_format.rs` caps YouTube's `ytdl-format` to the display size and a
+  runtime-detected hardware-decodable codec list (see its own doc comment); `server/src/player.rs`'s
   `hwdec` default must **not** actually route that capped content onto a V4L2 M2M hardware decoder
   by default, confirmed live on the deployed Odroid C2 appliance: shipping `hwdec=auto-safe,v4l2m2m-copy`
   alongside this cap (so YouTube, now steered onto H.264 instead of AV1, actually reached the
-  `v4l2m2m-copy` candidate for the first time) wedged the *entire* daemon on an ordinary cast --
+  `v4l2m2m-copy` candidate for the first time) wedged the *entire* server on an ordinary cast --
   frozen loading spinner, no error, no recovery short of restarting the service. `gdb`'s
   thread-apply-all-bt on the stuck process showed mpv's single `core` thread parked inside
   `avcodec_send_packet` -> ffmpeg's v4l2m2m decoder -> a `poll()` that never returned; every mpv
-  client call serializes through that one core thread, so the hang took the whole daemon down with
+  client call serializes through that one core thread, so the hang took the whole server down with
   it. The board's `meson-vdec` driver is kernel-logged as "from the staging directory, the quality
   is unknown" for a reason: a bare CLI `mpv` given the exact same URL and `--hwdec=v4l2m2m-copy`
   could **not** reproduce the hang across repeated manual trials, consistent with genuine
@@ -231,26 +231,26 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   a board (or a future, fixed driver) known not to have this problem -- do not restore it as the
   *default* without first reproducing sustained, hang-free playback on real Odroid C2 hardware, not
   just a few short manual trials (this investigation's own repeated trials didn't reproduce the hang
-  either, and it still wedged the real daemon on the very first real cast).
+  either, and it still wedged the real server on the very first real cast).
 - libmpv disables its own log output by default, so a failed load used to be a silent black
   screen; `Player::new` sets `terminal=yes`/`msg-level=all=warn` so mpv's concrete error line
-  (e.g. `[ffmpeg] https: HTTP error 403 Forbidden`, `[ytdl_hook] ... failed`) reaches the daemon's
+  (e.g. `[ffmpeg] https: HTTP error 403 Forbidden`, `[ytdl_hook] ... failed`) reaches the server's
   stderr/journal. libmpv2's `Error` `Display` is only `Raw(<int>)` (`-16` is
   `MPV_ERROR_NOTHING_TO_PLAY`), so `spawn_async_event_watcher` pairs it with
   `describe_playback_error`'s plain-language reason; keep new async-error paths going through that
   logging rather than adding a second mechanism.
-- Web page display (`daemon/src/webpage.rs`) launches Chromium as a *second client of the same Cage
+- Web page display (`server/src/webpage.rs`) launches Chromium as a *second client of the same Cage
   session*, never as a screenshot loop and never on a second compositor: Cage renders views in map
   order (`cage/view.c` — `view_map` appends the new surface's scene node, `view_unmap` destroys
   it), so the engine sits on top of mpv's window, and taking it down reveals mpv's idle clock
   again — see docs/DEVELOPMENT.md's "How webpage (dashboard) display works". `chromium` is therefore a second
   runtime dependency of the packaged binary (`makeWrapper` PATH in `flake.nix`, plus
   `devShells.default`), alongside `yt-dlp`. A `Play` is routed by FCast's `container` MIME field
-  (`PlayMessage::explicit_target` in `daemon/src/fcast.rs`), so no protocol change was needed.
+  (`PlayMessage::explicit_target` in `server/src/fcast.rs`), so no protocol change was needed.
 - Cage registers `wlr_screencopy_v1` (`cage.c`), so any Cage session can be screen-captured with
-  `grim`. `daemon/tests/webpage_display.rs` uses that for real (non-mocked) pixel assertions: it
+  `grim`. `server/tests/webpage_display.rs` uses that for real (non-mocked) pixel assertions: it
   starts Cage on wlroots' headless backend (`WLR_BACKENDS=headless` — no GPU, display or X server
-  needed) with the real daemon binary as its client, serves a page over loopback, and checks what
+  needed) with the real server binary as its client, serves a page over loopback, and checks what
   the compositor actually composites. It is `#[ignore]`d (needs `cage`, `chromium`, `grim`) and is
   also run by the package's Nix build (`postCheck`, after the default `checkPhase` has skipped it).
   Knobs: `CASTOFF_E2E_SKIP_MPV_PIXELS` (see two bullets down), `CASTOFF_E2E_BROWSER_FLAGS`
@@ -258,27 +258,27 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   program; the unit tests point it at stub scripts).
 - mpv's `vo=gpu` needs a buffer-sharing path that a compositor only has with a GL renderer. In a
   GL-less environment (the Nix build sandbox: no `/dev/dri`, so wlroots picks the pixman renderer)
-  mpv cannot present *and* aborts the whole daemon with an assertion inside its own context probing
+  mpv cannot present *and* aborts the whole server with an assertion inside its own context probing
   (`vo_x11_init: Assertion '!vo->x11' failed`, still happens with `DISPLAY` unset). The end-to-end
-  test therefore runs the daemon with `CASTOFF_MPV_VO=null` there and skips only mpv's pixel
+  test therefore runs the server with `CASTOFF_MPV_VO=null` there and skips only mpv's pixel
   assertions — Chromium presents over shared memory, so the page pixels are still asserted. Keep
   the `vo` default (`gpu`) for the appliance.
-- A `Play` whose sender did not set FCast's `container` MIME type is *decided by the daemon*, not
+- A `Play` whose sender did not set FCast's `container` MIME type is *decided by the server*, not
   by the client: try the media path (mpv) first and hand the URL to the browser engine if mpv
   reports the load failed before it loaded the file (`MPV_EVENT_END_FILE` with an error, which
   libmpv2 surfaces as `Some(Err(_))` from `wait_event`; a *superseded* load ends with reason STOP
   instead, verified against mpv 0.41, so the two are tellable apart in practice). That is what
   keeps YouTube on the video path without any host list or Content-Type probe -- YouTube watch
-  URLs are `text/html`, which is exactly the trap -- see docs/DEVELOPMENT.md's "How the daemon decides between
+  URLs are `text/html`, which is exactly the trap -- see docs/DEVELOPMENT.md's "How the server decides between
   media and a web page" for the measurements and reasoning. `container`
   (`PlayMessage::explicit_target`) remains an explicit override in both directions, and a load
   that started playing is never re-routed: a load is marked as media as soon as mpv reports
   `MPV_EVENT_FILE_LOADED`, so only a load that never loaded at all stays fallback-eligible.
-- The daemon's own log goes to **stderr** (`main.rs` uses `tracing_subscriber::fmt()
+- The server's own log goes to **stderr** (`main.rs` uses `tracing_subscriber::fmt()
   .with_writer(std::io::stderr)`), alongside mpv's, Cage's and Chromium's output. It used to go to
   stdout, which the Nix build sandbox does not forward to a client's redirected fd: the e2e test's
-  console assertions silently saw only the other processes' stderr, and the daemon's own lines
-  were lost there. `start_session_with` now asserts the captured console contains the daemon's
+  console assertions silently saw only the other processes' stderr, and the server's own lines
+  were lost there. `start_session_with` now asserts the captured console contains the server's
   startup line, so a harness that stops capturing fails loudly instead of weakening every console
   assertion.
 - "Playback actually started rendering" is mpv's `PlaybackRestart` event, not the `loadfile` call
@@ -331,7 +331,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   asserting over the wire, see `main.rs`'s `periodic_push_only_fires_while_playing`) must not
   assume the very first `PlaybackUpdate` after `Play` already reports `Playing`; wait for one that
   does, or rely on the push path's later `PlaybackRestart`-triggered update instead.
-- The play queue (`daemon/src/queue.rs`) is castoff's own private FCast extension: opcodes 14-19
+- The play queue (`server/src/queue.rs`) is castoff's own private FCast extension: opcodes 14-19
   (`RequestQueue`/`QueueState`/`QueueJumpForward`/`QueueJumpBackward`/`ClearQueue`/
   `QueueJumpToIndex`, beyond FCast's reserved 0-13), documented in docs/DEVELOPMENT.md's "Queueing (private
   extension)". `Player::play` (`is_idle`, see
@@ -362,22 +362,22 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   verified against the pinned Chromium -- a deep `TMPDIR` aborts with
   `FATAL ... Socket path too long` (exit 133) even with a short profile, while a short `TMPDIR`
   with a deep profile works. The captain's box had a generated nix-shell `TMPDIR` ~120 characters
-  deep, so the engine died before painting and the page never appeared. `daemon/src/webpage.rs`
+  deep, so the engine died before painting and the page never appeared. `server/src/webpage.rs`
   therefore gives the engine a fixed short `TMPDIR` *and* profile root (`/tmp`,
   `CASTOFF_BROWSER_PROFILE_DIR` to move it), checks both fit Chromium's 107-byte socket limit and
-  refuses with a plain-language console error otherwise, and `daemon/tests/webpage_display.rs`
-  runs every session's daemon under a deliberately deep `TMPDIR` so the page cases cover this.
+  refuses with a plain-language console error otherwise, and `server/tests/webpage_display.rs`
+  runs every session's server under a deliberately deep `TMPDIR` so the page cases cover this.
   Don't reintroduce `std::env::temp_dir()` for either path.
 
 - **"One window where it's cheap" is the captain's stated direction for where castoff is going
   (2026-09-14) and is not implemented yet.** The cases that are cheap to unify -- dashboards,
-  images and static pages -- should render into one daemon-owned window, so the daemon is a normal
+  images and static pages -- should render into one server-owned window, so the server is a normal
   windowed app on a desktop with a window manager (not kiosk-fullscreen-only) and so castoff owns
   its on-screen displays, volume indicators and picture-in-picture consistently, whatever is on
   screen. His reasoning survives: "multiple windows isn't a viable product. That wouldn't match
   what a user would expect." It is explicitly *not* a blanket requirement that everything render
-  into one window: video keeps the merged model -- the daemon playing through mpv plus a real
-  Chromium client for web pages (`daemon/src/webpage.rs`) -- which on the appliance's own kiosk
+  into one window: video keeps the merged model -- the server playing through mpv plus a real
+  Chromium client for web pages (`server/src/webpage.rs`) -- which on the appliance's own kiosk
   compositor already presents as one fullscreen image.
   The earlier, blanket wording was withdrawn rather than overlooked. The only realistic
   invisible-Chromium mechanism was CEF windowless rendering, and the 2026-09-14 spike measured two
@@ -414,7 +414,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
     Merely connecting wakes Xwayland, which aborts (`Refusing to try glamor on llvmpipe` -> `Fatal
     server error: Couldn't add screen`) and makes wlroots assert on the dead surface
     (`xwayland/xwm.c:592`), killing the session. The VM keeps mpv off X11 with two
-    `daemon/src/player.rs` knobs -- `CASTOFF_MPV_GPU_CONTEXT=wayland` and `CASTOFF_MPV_HWDEC=no`
+    `server/src/player.rs` knobs -- `CASTOFF_MPV_GPU_CONTEXT=wayland` and `CASTOFF_MPV_HWDEC=no`
     (unset on the x86_64 appliance, where auto-detection already reaches Wayland and the hwdec
     probes find real hardware; the Pi 4 target pins `CASTOFF_MPV_GPU_CONTEXT=wayland` too, but for
     an unrelated Vulkan-swapchain issue -- see `nix/tv-box-rpi4.nix`). Do not "fix" this by
@@ -469,8 +469,8 @@ This file is the project's committed home for project-intrinsic agent knowledge:
     real boot. Entirely VM-only: `wlr-randr` and the udev rule are not part of the appliance's
     runtime closure, since the real box has no virtio-gpu resize event to react to.
 
-- Image uploads (`daemon/src/images.rs`, `daemon/src/upload.rs`) and idle-screen wallpaper
-  rotation (`daemon/src/idle_screen.rs`) reuse existing seams rather than adding new machinery --
+- Image uploads (`server/src/images.rs`, `server/src/upload.rs`) and idle-screen wallpaper
+  rotation (`server/src/idle_screen.rs`) reuse existing seams rather than adding new machinery --
   see docs/DEVELOPMENT.md's "Image uploads (private extension)" for the feature; these are the sharp edges that
   were not obvious going in:
   - `--image-display-duration=inf` (`Player::new`, see its own doc comment for why mpv's 5s default
@@ -526,7 +526,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   (`nix build`'s `./result` symlink) is a *directory*, not the compressed image file itself -- the
   actual file lives inside it at `sd-image/<name>.img.zst`; decompress that path with `zstd -d`
   before `dd`, not `./result` directly.
-  `nix/tv-box.nix` (the shared kiosk config: Cage/`kiosk` user, the daemon service, audio,
+  `nix/tv-box.nix` (the shared kiosk config: Cage/`kiosk` user, the server service, audio,
   firewall, avahi, power trimming) is target-independent; `nix/tv-box-x86_64.nix` and
   `nix/tv-box-rpi4.nix` are the two per-target hardware/filesystem/bootloader layers on top of it
   (generic x86_64 placeholders for `tv-box`/`tv-box-vm`, real Pi 4 hardware modules for
@@ -544,7 +544,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   resulting store path: not valid, i.e. never built). That distinction matters for honestly
   reporting what was and wasn't actually verified here; a real Raspberry Pi 4 build/boot/playback
   test needs real hardware or a genuine `aarch64-linux` builder.
-- `flake.nix`'s `castoffDaemonFor` sets `doCheck = false` for `aarch64-linux` only (`x86_64-linux`
+- `flake.nix`'s `castoffServerFor` sets `doCheck = false` for `aarch64-linux` only (`x86_64-linux`
   keeps its full `checkPhase`, including the heavy Cage/Chromium `postCheck` e2e test, unchanged).
   On the common path of building `tv-box-rpi4-image` from an x86_64-linux machine via
   `boot.binfmt.emulatedSystems`, Nix treats aarch64-linux as a same-`system` (not cross-compiled)
@@ -574,12 +574,12 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   tree, so it is never touched again once the image is built.
 
 - `scripts/cast.sh` is a command-line FCast sender reproducing castoff-android's `FCastClient.kt`
-  command surface, for controlling the daemon (or testing it) from a computer -- see README's
+  command surface, for controlling the server (or testing it) from a computer -- see README's
   "Casting from a computer". Its byte-level framing/socket I/O (`scripts/lib/fcast-client.pl`)
   deliberately does **not** follow docs/DEVELOPMENT.md's `perl`-packs-the-frame-then-pipes-to-`socat`
   convention used elsewhere in this project: queue commands need to read an unbounded number of
   reply frames (discarding an interleaved `PlaybackUpdate` until `QueueState` arrives, the same
-  gotcha `FCastClient.kt`'s `readQueueStateReply` and `daemon/src/main.rs`'s `read_queue_state`
+  gotcha `FCastClient.kt`'s `readQueueStateReply` and `server/src/main.rs`'s `read_queue_state`
   test helper both work around), and the 4-byte little-endian length prefix routinely contains NUL
   bytes that bash's `read` builtin cannot hold in a variable. `fcast-client.pl` uses Perl's own
   `IO::Socket::INET` for the whole round trip instead, which is both binary-safe and avoids a
@@ -588,7 +588,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   piping through `socat` without re-solving the same binary-safety problem.
   `fcast-client.pl` guards its CLI entry point with `main() unless caller`, so
   `scripts/tests/test_fcast_client.pl` can `require` it and unit-test `encode_frame`/`read_frame`/
-  `read_queue_reply` directly against in-memory scalar-ref filehandles -- no daemon, no network.
+  `read_queue_reply` directly against in-memory scalar-ref filehandles -- no server, no network.
   `scripts/tests/test_cast_sh.sh` separately drives the real `cast.sh` as a subprocess against two
   throwaway fake servers (`fake-fcast-server.pl`, `fake-http-server.pl`), each binding an ephemeral
   port and writing it to a `--port-file` the test script polls, rather than a fixed port, to avoid
@@ -604,20 +604,20 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   and hit a raw `jq: command not found` from deep inside a helper function. That check deliberately
   does **not** include `socat`, matching the point above: `cast.sh` never actually calls it.
 
-- `daemon/src/jellyfin.rs` is castoff's Jellyfin **Session REST client** (`ureq`, the daemon's
+- `server/src/jellyfin.rs` is castoff's Jellyfin **Session REST client** (`ureq`, the server's
   first HTTP client dependency) plus the login that bootstraps it -- not a second mpv process and
-  not a daemon-owned WebSocket client talking Jellyfin's own session protocol -- see docs/DEVELOPMENT.md's "How
+  not a server-owned WebSocket client talking Jellyfin's own session protocol -- see docs/DEVELOPMENT.md's "How
   Jellyfin control works". `Player::pause`/`resume`/`seek`/`set_volume`/the new `remote_command`
   (FCast's private-extension `Opcode::RemoteCommand`, `fcast.rs`) route to it instead of mpv
   whenever `WebpageController::active_url()`'s origin matches a logged-in `JellyfinSession`'s
   `server_url` (`JellyfinSession::controls`); a non-Jellyfin page, or no login at all, falls
   through to mpv exactly as before this feature existed.
-  **The login itself is driven by a minimal CDP client (`daemon/src/cdp.rs`, `tungstenite`,
-  blocking/sync to match this daemon's thread-per-wait style), not by the daemon calling
+  **The login itself is driven by a minimal CDP client (`server/src/cdp.rs`, `tungstenite`,
+  blocking/sync to match this server's thread-per-wait style), not by the server calling
   Jellyfin's Quick Connect REST endpoints itself.** `localStorage` (where jellyfin-web keeps its
   login, confirmed from the archived `jellyfin-apiclient-javascript`'s
   `credentials.js`/`appStorage.js`: plain `localStorage.setItem` under the key
-  `jellyfin_credentials`) is strictly **origin-scoped** -- no page the daemon serves from its own
+  `jellyfin_credentials`) is strictly **origin-scoped** -- no page the server serves from its own
   origin could write it for the Jellyfin server's, and Chromium's on-disk backing store for it is
   an internal LevelDB encoding, not something to hand-write from outside the browser either. So
   `jellyfin::maybe_start_login` instead drives the *already-displayed* Jellyfin login page via
@@ -625,11 +625,11 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   `login/index.js`/`index.html`; it starts hidden and the page's own `viewshow` handler only shows
   it once its own `GET /QuickConnect/Enabled` call resolves true, so a click must wait for that,
   not just for page load), which runs jellyfin-web's *own* Initiate/poll/Authenticate dance and
-  shows the code in its own dialog -- the daemon never needs to display one -- then reads back the
+  shows the code in its own dialog -- the server never needs to display one -- then reads back the
   resulting token/user/**device** id via `window.ApiClient.accessToken()`/`getCurrentUserId()`/
   `deviceId()` (deliberately global, confirmed in `ServerConnections.js`). That device id (the
-  *browser tab's own*, not one the daemon invents) is what the REST client's `Authorization`
-  header and `GET /Sessions?DeviceId=...` use from then on -- there is no separate "daemon
+  *browser tab's own*, not one the server invents) is what the REST client's `Authorization`
+  header and `GET /Sessions?DeviceId=...` use from then on -- there is no separate "server
   device" identity to keep in sync with the tab's.
   Chromium is launched with `--remote-debugging-port=0` (`webpage.rs`'s `Browser::args`;
   OS-assigned, to avoid any port collision) and `cdp::wait_for_devtools_port` reads back the real
@@ -649,7 +649,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   flakiness this file's own SIGSEGV entry above already documents hunting. Keep every network call
   this module makes off that hot path regardless of whether it's ever proven as *the* cause.
   **Quick Connect's secret is idempotent and device-bound to whoever called `Initiate`** (here,
-  the browser tab itself, never the daemon): confirmed by reading the server's own
+  the browser tab itself, never the server): confirmed by reading the server's own
   `QuickConnectManager.cs` -- `AuthorizeRequest` (the human-approval step) creates exactly one
   `AuthenticationResult` tied to the `DeviceId` that called `/QuickConnect/Initiate`, and
   `GetAuthorizedRequest` (what `/Users/AuthenticateWithQuickConnect` calls) just returns that same
@@ -678,12 +678,12 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   `JELLYFIN_TV_USER_AGENT`, set from `JellyfinSession::controls(url)` at both `play_webpage` and
   `fall_back_to_browser`), adding a TV-flavored `--user-agent` only for a Jellyfin page -- see
   docs/DEVELOPMENT.md's "How Jellyfin control works" for the user-facing summary.
-  **Jellyfin login surviving a daemon restart is a browser-storage problem, not a
+  **Jellyfin login surviving a server restart is a browser-storage problem, not a
   credentials-storage one.** `jellyfin.json` was already durable; the gap was that
   `webpage.rs`'s browser profile (`castoff-browser-<pid>-<seq>` under `/tmp`) is keyed by the
-  daemon's own pid, so a restart hands the tab a fresh, empty profile while the daemon's REST
+  server's own pid, so a restart hands the tab a fresh, empty profile while the server's REST
   client still has a perfectly valid token -- the tab sits at its login screen, `remote_command`
-  fails outright (`resolve_session` finds no session for the stored device id), and the daemon
+  fails outright (`resolve_session` finds no session for the stored device id), and the server
   never re-triggers Quick Connect since `JellyfinSession::controls(url)` is (correctly) still
   true. `jellyfin::maybe_restore_session` (called alongside `maybe_start_login` at both
   `play_webpage`/`fall_back_to_browser`, same staleness re-check on `webpage.active_url()`) fixes
@@ -695,17 +695,17 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   `connectionManager.js`: `getLastUsedServer` picks the server with the newest
   `DateLastAccessed`, `validateAuthentication` re-checks the token against
   `GET /System/Info`/`X-MediaBrowser-Token` before trusting it, `onAuthenticated` re-establishes
-  the live session) do the rest -- no second write path, no risk of the daemon's injected blob
+  the live session) do the rest -- no second write path, no risk of the server's injected blob
   disagreeing with what jellyfin-web itself would have written. Needs `JellyfinCredentials`'
   new `server_id` field (`window.ApiClient.serverId()`, read back in the same `login_via_browser_tab`
   call as the other fields) for `Servers[].Id` -- `connectionManager.js`'s `getServerInfo`/
   `getLastUsedServer` both key by it. `#[serde(default)]` keeps a pre-this-field `jellyfin.json`
   loadable; `maybe_restore_session` just stays a no-op for it (empty `server_id`) rather than
-  injecting a blob with no server identity. Within one daemon lifetime this is correctly a
+  injecting a blob with no server identity. Within one server lifetime this is correctly a
   no-op on every `Play` after the first -- the browser profile (and its `localStorage`) is shared
   across `show()` calls, so the tab already carries its own live session and `window.ApiClient` is
   already set; only a fresh-process profile triggers the restore. Not independently round-tripped
-  against a live server (this daemon still never calls Jellyfin's own bootstrap endpoints itself,
+  against a live server (this server still never calls Jellyfin's own bootstrap endpoints itself,
   by design) -- the mechanism is the one `jellyfin-web`'s own source already documents using for
   exactly this, but confirm on a real server if this specific path is ever in question.
 
