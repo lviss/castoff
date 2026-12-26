@@ -47,6 +47,27 @@
 
   networking.hostName = "castoff-rpi4";
 
+  # This board has 2GB RAM and, before this, no swap: deploying an
+  # already-merged fix via `nixos-rebuild switch` compiles castoff-daemon's
+  # ~60-crate Rust dependency graph locally on the Pi's own CPU (no binary
+  # cache exists for it), which exhausted memory badly enough to freeze the
+  # box solid -- twice needing a physical power-cycle, the second time even
+  # with the Nix job count constrained to 1, with SSH timing out mid-banner
+  # before sshd could even write its greeting. Manually creating a 4GB swap
+  # file on the running box immediately before retrying let the exact same
+  # rebuild complete cleanly (`free -h` showed close to 1GB of it in active
+  # use during the build), so this makes that swap file a persistent part of
+  # the system instead of a one-off manual fix. The root partition has tens
+  # of GB free in practice, so 4GB costs nothing worth economizing here.
+  # `nix/tv-box.nix`'s x86_64 VM target has no such constraint and is
+  # unaffected, so this stays local to the Pi 4 target.
+  swapDevices = [
+    {
+      device = "/var/lib/swapfile";
+      size = 4096;
+    }
+  ];
+
   # mpv's automatic GPU-context probing picks a Vulkan-backed Wayland context
   # (`waylandvk`/`libplacebo`) on this board, and its swapchain allocation
   # fails every time with `VK_ERROR_OUT_OF_DEVICE_MEMORY`: `vc4-kms-v3d`'s CMA
