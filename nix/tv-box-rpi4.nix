@@ -81,6 +81,23 @@
   # plus a `cage-tty1.service` restart before being made permanent here.
   services.cage.environment.CASTOFF_MPV_GPU_CONTEXT = "wayland";
 
+  # `vc4-kms-v3d` (enabled by default via nixos-raspberrypi's generic
+  # `dt-overlays.vc4-kms-v3d.enable = mkDefault true`) reserves config.txt's
+  # default 512MiB of CMA (GPU-DMA) memory; this board's memory layout
+  # can't satisfy that reservation, so the kernel silently falls back to
+  # just 32MiB (confirmed via dmesg: "OF: reserved mem: failed to allocate
+  # memory for node linux,cma: size 512 MiB" / "cma: Reserved 32 MiB", with
+  # /proc/meminfo showing CmaFree near 0 at idle). That starved pool
+  # intermittently fails GPU DMA/scanout setup on boot entirely (dmesg:
+  # "vc4-drm gpu: swiotlb buffer is full"), producing a fully black screen
+  # with no compositor cursor at all. Requesting 192MiB instead -- the
+  # equivalent of config.txt's `dtoverlay=vc4-kms-v3d,cma-192` -- lets the
+  # reservation actually succeed (dmesg: "Reserved memory: created CMA
+  # memory pool ... size 192 MiB", CmaFree ~107MB) with zero further
+  # swiotlb errors; confirmed live on real hardware via config.txt before
+  # being made permanent here.
+  hardware.raspberry-pi.config.all.dt-overlays.vc4-kms-v3d.params."cma-192".enable = true;
+
   # Unattended Wi-Fi join on first boot. This Pi has no keyboard, mouse or
   # monitor attached (see README's Wi-Fi setup instructions), so there is no
   # way to type credentials in after flashing -- they have to already be in
