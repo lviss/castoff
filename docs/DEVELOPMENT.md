@@ -853,7 +853,12 @@ flashable installation media *and* a ready-to-use booted system -- the partition
 to fill the SD card on first boot, so there's no separate `nixos-anywhere`/`disko` install step.
 `nix/tv-box-rpi4.nix` also pins mpv to `CASTOFF_MPV_GPU_CONTEXT=wayland` permanently, working
 around a Vulkan swapchain allocation failure on this board's GPU driver -- see that file's comment
-on the setting for the root cause.
+on the setting for the root cause. It also declares a persistent 4GB swap file (this board has 2GB
+RAM and no binary cache for castoff-daemon's Rust dependencies, so an on-device `nixos-rebuild
+switch` compiles them locally) and raises `vc4-kms-v3d`'s CMA reservation to 192MiB (the default
+512MiB reservation fails outright on this board's memory layout and falls back to a 32MiB pool too
+small for GPU DMA, producing a black screen) -- see that file's own comments on each setting for
+the root cause.
 
 The daemon's own test suite (`cargo test`, including the Cage/Chromium end-to-end test) is skipped
 for the `aarch64-linux` build specifically -- `x86_64-linux` still runs its full test suite
