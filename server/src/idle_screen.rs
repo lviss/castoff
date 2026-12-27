@@ -412,6 +412,14 @@ impl IdleScreenController {
                 }
                 let twenty_four_hour = settings.get().twenty_four_hour;
                 let _ = if on_wallpaper {
+                    // A wallpaper image is already on screen, so re-apply
+                    // `panscan` on every tick too, not just at rotation: a
+                    // remote `SetIdleSettings` toggling `zoom_to_fill` must
+                    // take effect on the currently displayed image, the same
+                    // way `twenty_four_hour` already does above, rather than
+                    // waiting up to `picture_duration_secs` for the next
+                    // rotation.
+                    apply_zoom_to_fill(&mpv, &settings);
                     screen.render_over_wallpaper(&mpv, twenty_four_hour, detail_label.as_deref())
                 } else {
                     screen.render(&mpv, 255, twenty_four_hour)
@@ -569,18 +577,12 @@ fn maybe_rotate_wallpaper(
     if !still_current {
         return;
     }
-    // Set just before this `loadfile`, not once at startup: a remote
-    // `SetIdleSettings` can change this live (see `settings::SettingsStore`'s
-    // doc comment), and mpv's `panscan` is a persistent property, not a
-    // per-`loadfile` argument -- it must be (re)applied on every rotation so
-    // a setting change takes effect on the next image, not just a future
-    // restart. `panscan=1` zooms/crops the image to fill the frame with no
-    // black bars; `panscan=0` is the historical fit-with-bars behavior (see
-    // `settings::IdleSettings::zoom_to_fill`).
-    let panscan = if settings.get().zoom_to_fill { 1.0 } else { 0.0 };
-    if let Err(e) = mpv.set_property("panscan", panscan) {
-        warn!(error = ?e, panscan, "failed to set panscan before wallpaper loadfile");
-    }
+    // Set just before this `loadfile`: mpv's `panscan` is a persistent
+    // property, not a per-`loadfile` argument, so it must be (re)applied here
+    // too (the refresh thread's own tick also re-applies it live -- see
+    // `apply_zoom_to_fill`'s doc comment -- but a rotation can land between
+    // ticks and must not show even one frame with a stale value).
+    apply_zoom_to_fill(mpv, settings);
     if mpv.command("loadfile", &[path_str, "replace"]).is_err() {
         return;
     }
@@ -592,6 +594,24 @@ fn maybe_rotate_wallpaper(
     state.wallpaper_active = true;
     state.last_wallpaper_change = Some(Instant::now());
     state.wallpaper_detail_label = combine_wallpaper_label(date_label, location_label);
+}
+
+/// Applies `settings::IdleSettings::zoom_to_fill` to mpv's own `panscan`
+/// property for whatever wallpaper image is the current video frame. Called
+/// both at rotation (`maybe_rotate_wallpaper`) and on every subsequent ~1s
+/// redraw tick while that wallpaper stays on screen, the same way
+/// `twenty_four_hour` is already re-read live on every tick: `panscan` is a
+/// continuously-applied render property, not a per-`loadfile` argument, so a
+/// remote `SetIdleSettings` toggling it takes effect on the currently
+/// displayed image immediately, rather than only at the next rotation
+/// (`picture_duration_secs` later). `panscan=1` zooms/crops the image to
+/// fill the frame with no black bars; `panscan=0` is the historical
+/// fit-with-bars behavior.
+fn apply_zoom_to_fill(mpv: &Mpv, settings: &SettingsStore) {
+    let panscan = if settings.get().zoom_to_fill { 1.0 } else { 0.0 };
+    if let Err(e) = mpv.set_property("panscan", panscan) {
+        warn!(error = ?e, panscan, "failed to apply zoom_to_fill's panscan to the wallpaper");
+    }
 }
 
 /// Combines a wallpaper photo's capture-date and location labels into the

@@ -275,13 +275,16 @@ pattern:
   aspect ratio doesn't match the display. Defaults to `false` (fit-with-bars) -- the wallpaper's
   original, pre-setting behavior always fit the image with bars, so this default preserves that
   instead of silently changing existing behavior. Implemented by setting mpv's own `panscan`
-  property (`1` zoomed, `0` fit) before each wallpaper `loadfile`
-  (`idle_screen.rs`'s `maybe_rotate_wallpaper`), the standard mpv mechanism for this, rather than
-  daemon-side scaling/cropping logic. `panscan` persists across `loadfile` calls on the shared mpv
-  instance, so `player.rs`'s `play_media` explicitly resets it to `0` before loading real
-  video/media -- without that reset, a prior wallpaper rotation with `zoomToFill` on would leak
-  its zoom into the next real cast. Scoped to the idle-screen wallpaper path only: real video/media
-  playback (`Player::play`) is never zoomed, regardless of this setting.
+  property (`1` zoomed, `0` fit), the standard mpv mechanism for this, rather than daemon-side
+  scaling/cropping logic -- applied both before each wallpaper `loadfile`
+  (`idle_screen.rs`'s `maybe_rotate_wallpaper`) and on every subsequent ~1s redraw tick while that
+  wallpaper stays on screen (`apply_zoom_to_fill`), so a remote change takes effect on the image
+  already displayed rather than only at the next rotation. `panscan` persists across `loadfile`
+  calls on the shared mpv instance, so `player.rs`'s `play_media` explicitly resets it to `0`
+  before loading real video/media -- without that reset, a prior wallpaper rotation with
+  `zoomToFill` on would leak its zoom into the next real cast. Scoped to the idle-screen wallpaper
+  path only: real video/media playback (`Player::play`) is never zoomed, regardless of this
+  setting.
 - **Persistence.** All three settings are written to `idle_settings.json`, next to the play queue's
   own persistence file, using the same state-directory resolution and write-then-rename/
   missing-file-loads-as-defaults pattern `queue.rs` uses for the play queue -- see
