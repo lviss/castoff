@@ -6,10 +6,10 @@
 //! Persisted the same way `queue.rs` persists the play queue: a small JSON
 //! manifest (`images.json`) next to the queue's own state file, written via
 //! write-then-rename, loading as empty when the file is missing or corrupt
-//! rather than failing the daemon. The image *files* themselves live
+//! rather than failing the server. The image *files* themselves live
 //! alongside it in an `images/` subdirectory. Both resolve their location
 //! through `queue::default_state_dir`, so an operator has one state-directory
-//! knob for the whole daemon, not one per subsystem.
+//! knob for the whole server, not one per subsystem.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,7 +44,7 @@ impl Manifest {
     /// Load the persisted manifest from `path`, or start empty if there is
     /// nothing there yet, `path` is `None`, the file can't be read, or its
     /// contents don't parse -- same contract as `queue::Queue::load`: a
-    /// corrupt or foreign state file must never stop the daemon from
+    /// corrupt or foreign state file must never stop the server from
     /// starting, only cost it the remembered images.
     fn load(path: Option<&Path>) -> Self {
         let Some(path) = path else {
@@ -346,7 +346,7 @@ fn generate_id() -> String {
 /// Map an already-lowercased, parameter-stripped `image/*` MIME type to a
 /// file extension mpv's `--image-exts` list recognizes, so mpv detects the
 /// stored file as an image purely from its own extension/content sniffing --
-/// no daemon-side special-casing needed on the playback side. Falls back to
+/// no server-side special-casing needed on the playback side. Falls back to
 /// a generic extension for a MIME type not in the common set; mpv's own
 /// content probing still generally recognizes such a file's real format.
 fn extension_for_content_type(media_type: &str) -> &'static str {

@@ -1,9 +1,9 @@
-{ lib, pkgs, config, castoffDaemon, ... }:
+{ lib, pkgs, config, castoffServer, ... }:
 
 # NixOS module for the castoff TV-box appliance: boots straight into Cage
 # (a wlroots-based single-app Wayland kiosk compositor, no desktop
-# environment or display manager) running the castoff daemon as its client.
-# The daemon embeds mpv to play media and spawns Chromium as a second client
+# environment or display manager) running Castoff Server as its client.
+# The server embeds mpv to play media and spawns Chromium as a second client
 # of the same Cage session to display web pages; Cage stacks the newer
 # client on top, so a cast page covers mpv and taking it down reveals mpv's
 # idle clock again.
@@ -17,7 +17,7 @@
 #
 # This module is the *target-independent* half of the appliance config --
 # everything that doesn't care what's underneath it (Cage/kiosk setup, the
-# castoff-daemon service, audio, firewall, avahi, power trimming). Each
+# Castoff Server, audio, firewall, avahi, power trimming). Each
 # concrete target layers its own hardware/filesystem/bootloader glue on top
 # of this: `nix/tv-box-x86_64.nix` for the generic x86_64-linux placeholders
 # (VM + installable-to-any-"nixos"-labeled-disk), `nix/tv-box-rpi4.nix` for
@@ -40,15 +40,15 @@
   services.cage = {
     enable = true;
     user = "kiosk";
-    program = "${castoffDaemon}/bin/castoff-daemon";
+    program = "${castoffServer}/bin/castoff-server";
   };
 
-  # The daemon persists its play queue (items + current position, see
-  # `daemon/src/queue.rs`) so it survives a restart. `StateDirectory=` makes
+  # The server persists its play queue (items + current position, see
+  # `server/src/queue.rs`) so it survives a restart. `StateDirectory=` makes
   # systemd create `/var/lib/castoff` (owned by the `cage-tty1` service's own
-  # user, i.e. `kiosk`) before the daemon starts and sets `STATE_DIRECTORY`
+  # user, i.e. `kiosk`) before the server starts and sets `STATE_DIRECTORY`
   # to it, which `queue::default_state_path` checks for exactly this --
-  # without it the daemon falls back to `kiosk`'s `$HOME/.local/state`, which
+  # without it the server falls back to `kiosk`'s `$HOME/.local/state`, which
   # works but isn't the dedicated, systemd-managed state path this appliance
   # otherwise uses for that purpose.
   systemd.services.cage-tty1.serviceConfig.StateDirectory = "castoff";
@@ -85,7 +85,7 @@
   };
 
   # FCast control API (46899) and the image upload server (46900, see
-  # `daemon/src/upload.rs`'s `DEFAULT_UPLOAD_PORT`).
+  # `server/src/upload.rs`'s `DEFAULT_UPLOAD_PORT`).
   networking.firewall.allowedTCPPorts = [ 46899 46900 ];
 
   # LAN discovery, matching the nixiosk/nixos-kiosk precedent of advertising
@@ -139,7 +139,7 @@
       # GPU in this VM -- see below), and llvmpipe is itself
       # multi-threaded and wants several cores to keep up. Measured on a
       # 16-core host: with 1 core, the VM took 3+ minutes just to reach the
-      # point where the daemon's FCast port answers, and Chromium took
+      # point where the server's FCast port answers, and Chromium took
       # several more minutes on top of that to paint a cast page. With 4
       # cores, boot-to-FCast-ready and the same Chromium cast both land
       # in well under a minute (see docs/DEVELOPMENT.md's VM section for the measured
@@ -161,9 +161,9 @@
       ];
 
       # FCast's default port and the image upload server's default port
-      # (46900, see `daemon/src/upload.rs`'s `DEFAULT_UPLOAD_PORT`), both
+      # (46900, see `server/src/upload.rs`'s `DEFAULT_UPLOAD_PORT`), both
       # forwarded from the host so a sender running on the host -- the
-      # Android app, a test script, `socat` -- reaches the daemon in the VM
+      # Android app, a test script, `socat` -- reaches the server in the VM
       # with no manual qemu wiring. SLiRP's host side binds 0.0.0.0 (SLiRP
       # only does IPv4), i.e. every host interface, exactly like the
       # appliance's own listener; see docs/DEVELOPMENT.md for the address to send to and
@@ -295,7 +295,7 @@
     # display -- so on the VM merely *playing* something started the same
     # doomed Xwayland, even with the context pinned above. `hwdec=no` is not a
     # loss here: this guest has no hardware decoder for any hwdec to find.
-    # Both knobs are troubleshooting knobs in `daemon/src/player.rs`; the
+    # Both knobs are troubleshooting knobs in `server/src/player.rs`; the
     # x86_64 appliance leaves both unset (`gpu-context=auto`, `hwdec=auto-safe`).
     services.cage.environment.CASTOFF_MPV_HWDEC = "no";
 

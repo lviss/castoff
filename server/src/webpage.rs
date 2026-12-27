@@ -5,14 +5,14 @@
 //!
 //! The appliance's compositor is Cage, "a Wayland kiosk [that] runs a single,
 //! maximized application" (`nix/tv-box.nix`). Today that one application is
-//! this daemon, rendering through embedded mpv. mpv cannot render HTML, so
+//! this server, rendering through embedded mpv. mpv cannot render HTML, so
 //! web pages need a real engine (Chromium); the question is where it runs.
 //!
-//! *Embedding* the engine inside the daemon (WebKitGTK/WPE, CEF, Servo) was
+//! *Embedding* the engine inside the server (WebKitGTK/WPE, CEF, Servo) was
 //! rejected: there is no maintained Rust embedding for any of them that fits
 //! this box, and every one of them would still need a GL context and a
 //! composited surface of its own -- i.e. a second rendering pipeline *inside*
-//! the daemon, plus a way to hand the screen between two in-process
+//! the server, plus a way to hand the screen between two in-process
 //! renderers.
 //!
 //! A *second compositor* (running Chromium nested in e.g. cage/weston, with
@@ -36,7 +36,7 @@
 //! No compositor switching, no second display stack, and the exact same
 //! engine then serves later work (authenticated Jellyfin/Netflix/Grafana
 //! pages), which a screenshot pipeline never could. This is also why the
-//! daemon never re-fetches or re-renders the page on a timer: the engine
+//! server never re-fetches or re-renders the page on a timer: the engine
 //! keeps the page live, and any refresh cadence is the page's own
 //! (e.g. Grafana's auto-refresh) -- see docs/DEVELOPMENT.md's design principles.
 
@@ -139,7 +139,7 @@ pub(crate) struct Browser {
     /// *TMPDIR*, not under `--user-data-dir`. Verified against the pinned
     /// Chromium: a deep `TMPDIR` aborts with `FATAL ... Socket path too
     /// long` even with a short profile, while a short `TMPDIR` with a deep
-    /// profile works. Inheriting the daemon's `TMPDIR` therefore killed the
+    /// profile works. Inheriting the server's `TMPDIR` therefore killed the
     /// engine on the captain's box, whose generated nix-shell `TMPDIR` is
     /// ~120 characters; the engine gets this fixed short one instead, and
     /// `Browser::spawn` creates it before launching.
@@ -148,7 +148,7 @@ pub(crate) struct Browser {
 
 impl Browser {
     pub(crate) fn from_env() -> Self {
-        // `chromium` is put on `PATH` by the packaged daemon's wrapper (see
+        // `chromium` is put on `PATH` by the packaged server's wrapper (see
         // flake.nix) the same way `yt-dlp` is; `CASTOFF_BROWSER` exists so a
         // host can point at another Chromium build (or a wrapper around it)
         // without rebuilding, and is used by the test suite.
@@ -173,7 +173,7 @@ impl Browser {
     /// `process_singleton_posix.cc` ("Socket path too long") followed by an
     /// immediate exit, which on a TV box looks like "nothing happened". This
     /// says it up front, with the path and the numbers, and the caller turns
-    /// it into an error the daemon's console and the sender both see.
+    /// it into an error the server's console and the sender both see.
     fn check_paths_fit(&self) -> Result<()> {
         for (what, path) in [("temp", &self.temp_dir), ("profile", &self.profile_dir)] {
             let rendered = path.display();
@@ -249,7 +249,7 @@ impl Browser {
             // Chromium picked is read back from its own
             // `DevToolsActivePort` file (`cdp::wait_for_devtools_port`).
             // Harmless for every other displayed page: nothing makes this
-            // daemon connect to it unless a Jellyfin server was detected.
+            // server connect to it unless a Jellyfin server was detected.
             "--remote-debugging-port=0".to_string(),
         ];
         if tv_ui {
@@ -317,7 +317,7 @@ impl Browser {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             // Chromium's own diagnostics -- a page that failed to load, a
-            // crashed renderer -- go to the daemon's stderr/journal, the
+            // crashed renderer -- go to the server's stderr/journal, the
             // same way mpv's do (`terminal=yes` in player.rs), instead of
             // being captured and discarded here.
             .stderr(Stdio::inherit());
@@ -488,7 +488,7 @@ impl WebpageController {
                     ?status,
                     cause = %engine_exit_cause(&status),
                     "browser engine exited on its own; the screen is back to the \
-                     daemon's idle screen"
+                     server's idle screen"
                 ),
                 Err(e) => error!(url, error = %e, "failed to wait for the browser engine"),
             }
@@ -498,7 +498,7 @@ impl WebpageController {
     }
 
     /// Stop displaying the page, waiting (bounded) for the engine to be gone
-    /// so that by the time this returns the screen is the daemon's again.
+    /// so that by the time this returns the screen is the server's again.
     pub(crate) fn hide(&self) {
         let active = {
             let mut state = self.state.lock().unwrap();
@@ -626,7 +626,7 @@ mod tests {
     /// `TMPDIR` (there: a ~120-character nix-shell path) pushed Chromium's
     /// process-singleton socket past the kernel's unix-socket limit and the
     /// engine aborted with `FATAL ... Socket path too long` before painting
-    /// anything. Both directories the daemon hands Chromium must therefore
+    /// anything. Both directories the server hands Chromium must therefore
     /// come from the fixed short root, not from whatever `TMPDIR` says.
     #[test]
     fn browser_directories_are_short_and_tmpdir_independent() {
@@ -650,7 +650,7 @@ mod tests {
     }
 
     /// And when one of them *cannot* fit -- a caller-supplied root that is too
-    /// deep -- the daemon must say so before Chromium does, rather than
+    /// deep -- the server must say so before Chromium does, rather than
     /// letting the engine die with an internal message: no process is started,
     /// and the error names the path and the limit. Both the deep-`TMPDIR`
     /// shape (the real failure) and a deep profile are covered.

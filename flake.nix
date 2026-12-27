@@ -43,16 +43,16 @@
       # same video. This is a yt-dlp-extractor/client-selection issue, not a
       # castoff or mpv one -- see AGENTS.md. Everything else stays on
       # nixos-25.11, including mpv/libmpv and the Rust toolchain.
-      castoffDaemonFor = system:
+      castoffServerFor = system:
         let
           pkgs = import nixpkgs { inherit system; };
           yt-dlp = (import nixpkgs-unstable { inherit system; }).yt-dlp;
         in
         pkgs.rustPlatform.buildRustPackage {
-          pname = "castoff-daemon";
+          pname = "castoff-server";
           version = "0.1.0";
-          src = ./daemon;
-          cargoLock.lockFile = ./daemon/Cargo.lock;
+          src = ./server;
+          cargoLock.lockFile = ./server/Cargo.lock;
 
           # libmpv2-sys links against libmpv via a bare `-lmpv` (it ships
           # pregenerated bindings, so no bindgen/libclang needed); nixpkgs'
@@ -62,7 +62,7 @@
 
           # `cargo test` (in the default checkPhase) has no network access in
           # the Nix build sandbox, which is fine: the one test that needs the
-          # network (real YouTube playback, daemon/src/player.rs) is `#[ignore]`d
+          # network (real YouTube playback, server/src/player.rs) is `#[ignore]`d
           # and run manually instead -- see docs/DEVELOPMENT.md's "How YouTube playback works".
           #
           # cage/chromium/grim are test-only: they let the checkPhase run the
@@ -77,14 +77,14 @@
           #     `yt-dlp` it finds on `PATH` to resolve YouTube (and other
           #     non-direct-media) URLs -- see docs/DEVELOPMENT.md's "How YouTube playback
           #     works";
-          # (b) the daemon spawns Chromium as a second fullscreen client of the
+          # (b) the server spawns Chromium as a second fullscreen client of the
           #     same Cage session to render web pages -- see docs/DEVELOPMENT.md's "How
           #     webpage (dashboard) display works".
           # Wrap the binary so this is true regardless of the caller's
           # environment (e.g. the `cage` session that execs this binary
           # directly, no shell, on the real appliance).
           postFixup = ''
-            wrapProgram $out/bin/castoff-daemon \
+            wrapProgram $out/bin/castoff-server \
               --prefix PATH : ${pkgs.lib.makeBinPath [ yt-dlp pkgs.chromium ]}
           '';
 
@@ -96,7 +96,7 @@
           # falls back to wlroots' pixman renderer and mpv has no buffer-sharing
           # path to present frames through, so only mpv's own pixel assertions
           # are skipped (see `mpv_can_present` in
-          # daemon/tests/webpage_display.rs). The engine, the compositor and the
+          # server/tests/webpage_display.rs). The engine, the compositor and the
           # page pixels asserted on are real regardless; `--nocapture` keeps all
           # of it in the build log if it ever fails.
           postCheck = ''
@@ -117,12 +117,12 @@
           doCheck = system != "aarch64-linux";
 
           meta = {
-            description = "castoff TV-box daemon: drives mpv and exposes an FCast-based local control API";
+            description = "Castoff Server for a TV box: drives mpv and exposes an FCast-based local control API";
             license = pkgs.lib.licenses.mit;
-            mainProgram = "castoff-daemon";
+            mainProgram = "castoff-server";
           };
         };
-      castoffDaemon = forEachSystem castoffDaemonFor;
+      castoffServer = forEachSystem castoffServerFor;
 
       # The x86_64-linux appliance configuration. `nixos-rebuild build-vm
       # --flake .#tv-box` and `nix build .#tv-box-vm` both build *this*
@@ -134,7 +134,7 @@
       # commands were not actually equivalent.
       tv-box-system = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
-        specialArgs = { castoffDaemon = castoffDaemon.x86_64-linux; };
+        specialArgs = { castoffServer = castoffServer.x86_64-linux; };
         modules = [ ./nix/tv-box.nix ./nix/tv-box-x86_64.nix ];
       };
 
@@ -159,13 +159,13 @@
       # with none of the installer-media side effects. See nix/tv-box-rpi4.nix
       # and docs/DEVELOPMENT.md's "Raspberry Pi 4 image internals" section.
       tv-box-rpi4-system = nixos-raspberrypi.lib.nixosSystemFull {
-        specialArgs = { castoffDaemon = castoffDaemon.aarch64-linux; };
+        specialArgs = { castoffServer = castoffServer.aarch64-linux; };
         modules = [ ./nix/tv-box.nix ./nix/tv-box-rpi4.nix ];
       };
     in
     {
       packages = forEachSystem (system:
-        { castoff-daemon = castoffDaemon.${system}; default = castoffDaemon.${system}; }
+        { castoff-server = castoffServer.${system}; default = castoffServer.${system}; }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           tv-box-vm = tv-box-system.config.system.build.vm;
         }
@@ -174,13 +174,13 @@
         });
 
       checks = forEachSystem (system: {
-        castoff-daemon = castoffDaemon.${system};
+        castoff-server = castoffServer.${system};
       });
 
       apps = forEachSystem (system: {
-        castoff-daemon = {
+        castoff-server = {
           type = "app";
-          program = "${castoffDaemon.${system}}/bin/castoff-daemon";
+          program = "${castoffServer.${system}}/bin/castoff-server";
         };
       });
 
@@ -195,19 +195,19 @@
           yt-dlp = (import nixpkgs-unstable { system = "x86_64-linux"; }).yt-dlp;
         in
         pkgs.mkShell {
-          inputsFrom = [ castoffDaemon.x86_64-linux ];
-          # `inputsFrom` only pulls in `castoff-daemon`'s buildInputs/nativeBuildInputs
+          inputsFrom = [ castoffServer.x86_64-linux ];
+          # `inputsFrom` only pulls in `castoff-server`'s buildInputs/nativeBuildInputs
           # (mpv-unwrapped, makeWrapper); it does NOT carry over that package's
           # `postFixup` PATH wrapping. Without `yt-dlp` (and `chromium`) listed
           # here too, `cargo build`/`cargo run` inside this dev shell produces an
           # unwrapped binary with neither on `PATH`, so YouTube playback and web
           # page display would fail (mpv's ytdl_hook has nothing to shell out
-          # to; the daemon has no browser engine to spawn) even though
+          # to; the server has no browser engine to spawn) even though
           # `nix build` (which does apply the wrapper) works fine. Uses the
           # same nixos-unstable `yt-dlp` as the package wrapper (see above), so
           # tests run against the version the appliance actually ships.
           #
-          # `cage` and `grim` are test-only: `daemon/tests/webpage_display.rs`
+          # `cage` and `grim` are test-only: `server/tests/webpage_display.rs`
           # runs a real headless Cage session with the real Chromium engine and
           # asserts on compositor output captured over `wlr-screencopy`.
           # `perl`/`jq`/`curl` are what `scripts/cast.sh` and its test suite

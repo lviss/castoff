@@ -191,7 +191,7 @@ fn hw_codecs_from_env(value: &str) -> Vec<Codec> {
 /// value, which means "no restriction" -- the same explicit-override
 /// precedent as `CASTOFF_MPV_HWDEC`), otherwise the V4L2 M2M probe below,
 /// run once and cached for the life of the process (the set of decoder
-/// devices present cannot change while this daemon is running).
+/// devices present cannot change while this server is running).
 pub fn resolve_hw_codecs() -> Vec<Codec> {
     if let Ok(value) = std::env::var("CASTOFF_MPV_HW_CODECS") {
         return hw_codecs_from_env(&value);

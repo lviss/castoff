@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
-# A throwaway stand-in for the daemon's image-upload HTTP endpoint
-# (daemon/src/upload.rs's `POST /images`), used only by
+# A throwaway stand-in for the server's image-upload HTTP endpoint
+# (server/src/upload.rs's `POST /images`), used only by
 # scripts/tests/test_cast_sh.sh to drive cast.sh's upload-image end to end.
 # Binds an ephemeral port, writes it to --port-file, accepts exactly one
 # HTTP request, discards it, and replies with a canned upload response.

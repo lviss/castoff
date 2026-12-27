@@ -1,4 +1,4 @@
-//! What to display on-screen when the daemon has no active playback (no
+//! What to display on-screen when the server has no active playback (no
 //! file loaded yet, or paused at end-of-file with nothing queued next) --
 //! castoff's answer to a Chromecast's ambient/idle screen.
 //!
@@ -329,7 +329,7 @@ impl IdleScreenController {
     /// The current wallpaper image's combined capture-date/location label
     /// (see `combine_wallpaper_label`), or `None` while no wallpaper photo
     /// is showing or it had neither a plausible EXIF capture date nor a
-    /// resolvable GPS location. Not read by the daemon itself; exists so
+    /// resolvable GPS location. Not read by the server itself; exists so
     /// tests can observe this without rendered pixels (mpv's OSD has no
     /// overlay-content read-back).
     #[cfg_attr(not(test), allow(dead_code))]
@@ -477,14 +477,14 @@ impl IdleScreenController {
     }
 
     /// Spawn the background thread that watches for mpv reaching
-    /// end-of-file on its own -- nothing queued next, since this daemon
+    /// end-of-file on its own -- nothing queued next, since this server
     /// only ever loads a single file at a time -- and brings the idle
     /// screen back without needing an incoming FCast command to trigger it.
     /// Blocks on mpv's own event queue rather than polling, so it costs
     /// nothing while playback is ongoing. Returns the thread's `JoinHandle`
     /// so a test-only teardown can join it (see `player.rs`'s `Player`
     /// `Drop` impl); production never joins it; the thread runs for the
-    /// daemon's lifetime and exits on `Event::Shutdown` at process exit.
+    /// server's lifetime and exits on `Event::Shutdown` at process exit.
     pub(crate) fn spawn_eof_watcher(self: &Arc<Self>) -> Option<std::thread::JoinHandle<()>> {
         let this = Arc::clone(self);
         if this
