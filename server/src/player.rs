@@ -1648,6 +1648,17 @@ fn play_media(
             "failed to set ytdl-format before loadfile; mpv will use its current/default value"
         );
     }
+    // `panscan` is a persistent mpv property (see `idle_screen.rs`'s
+    // `maybe_rotate_wallpaper`), so a prior wallpaper rotation with
+    // `zoom_to_fill` on would otherwise leave it at 1 here, silently
+    // zooming/cropping real media too. This path never zooms real video.
+    if let Err(e) = h.mpv.set_property("panscan", 0.0) {
+        warn!(
+            error = ?e,
+            "failed to reset panscan before media loadfile; a prior wallpaper zoom setting may \
+             leak into this playback"
+        );
+    }
     if let Err(e) = h.mpv.command("loadfile", &[target, "replace"]) {
         // Nothing will load, so no async error/restart is coming to take the
         // spinner down; do it here and fall back to the idle clock.
@@ -5558,6 +5569,34 @@ mod tests {
         assert_eq!(
             panscan, 1.0,
             "zoom_to_fill = true must set mpv's panscan to 1 (zoomed, no black bars)"
+        );
+    }
+
+    /// `panscan` is a persistent mpv property: a prior wallpaper rotation
+    /// with `zoom_to_fill` on (see the test above) leaves it at 1 on the
+    /// shared mpv instance. Real media playback (`Player::play`) must reset
+    /// it to 0 before its own `loadfile`, or a later cast would be silently
+    /// zoomed/cropped like a wallpaper image -- see `play_media`'s panscan
+    /// reset.
+    #[test]
+    fn real_media_play_resets_panscan_left_over_from_wallpaper_zoom() {
+        let player = headless_player();
+        player
+            .mpv
+            .set_property("panscan", 1.0)
+            .expect("simulate a prior wallpaper rotation having set panscan=1");
+
+        let msg = PlayMessage {
+            container: Some("video/mp4".to_string()),
+            url: Some(UNREACHABLE_URL.to_string()),
+            ..Default::default()
+        };
+        let _ = player.play(&msg);
+
+        let panscan: f64 = player.mpv.get_property("panscan").unwrap_or(1.0);
+        assert_eq!(
+            panscan, 0.0,
+            "real media playback must reset mpv's panscan, not inherit a wallpaper's zoom"
         );
     }
 
