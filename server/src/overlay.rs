@@ -403,7 +403,7 @@ fn draw_overlay(mpv: &Mpv, opacity: u8, spinner_deg: Option<f64>) -> Result<()> 
 /// falling back to `FALLBACK_CANVAS_WIDTH`/`HEIGHT` only when mpv reports
 /// either as not yet available (read back as `0`, e.g. before its window is
 /// mapped). Read fresh on every draw -- not cached -- so a render target that
-/// changes while the daemon is running (e.g. the NixOS VM's own
+/// changes while the server is running (e.g. the NixOS VM's own
 /// `wlr-randr`-driven follow-resize, see `AGENTS.md`) is picked up on the very
 /// next frame, with no stale declared-vs-actual mismatch window.
 fn current_canvas(mpv: &Mpv) -> (i64, i64) {

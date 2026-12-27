@@ -3,7 +3,7 @@
 # (as a CLI, shelled out to per command) and scripts/tests/*.pl (as a library,
 # `require`d for the pure-framing tests below `main`'s `unless caller` guard).
 #
-# Framing matches daemon/src/fcast.rs byte for byte: a 4-byte little-endian
+# Framing matches server/src/fcast.rs byte for byte: a 4-byte little-endian
 # length prefix (opcode byte + body, so a body-less frame has length 1), one
 # opcode byte, then an optional UTF-8 JSON body, max packet 32 KiB.
 use strict;
@@ -13,7 +13,7 @@ use Getopt::Long qw(GetOptions);
 
 our $MAX_PACKET_SIZE = 32 * 1024;
 
-# castoff's own private queue extension (daemon/src/fcast.rs's Opcode enum):
+# castoff's own private queue extension (server/src/fcast.rs's Opcode enum):
 # a queue command's reply isn't always the very next frame, since some queue
 # commands (e.g. ClearQueue) also publish a PlaybackUpdate to every
 # connection first. read_queue_reply below skips exactly this opcode.
@@ -54,7 +54,7 @@ sub read_exact {
 }
 
 # Reads one frame from $fh. Returns `undef` on clean EOF before any new
-# frame starts, matching daemon::fcast::read_frame's contract.
+# frame starts, matching server::fcast::read_frame's contract.
 sub read_frame {
     my ($fh) = @_;
     my $len_bytes = read_exact( $fh, 4 );

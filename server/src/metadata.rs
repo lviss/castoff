@@ -1,7 +1,7 @@
 //! Background video-metadata lookup for the play queue (see `queue.rs`'s
 //! `QueueEntry` and `player.rs`'s `spawn_metadata_lookup`).
 //!
-//! The daemon never shells out to `yt-dlp` for *playback* -- mpv's bundled
+//! The server never shells out to `yt-dlp` for *playback* -- mpv's bundled
 //! `ytdl_hook` Lua script does that internally (see docs/DEVELOPMENT.md's
 //! "How YouTube playback works"). Metadata is a separate concern: getting a title/length
 //! to show in the queue does not need mpv to have loaded anything, so this
@@ -52,7 +52,7 @@ pub(crate) struct VideoMetadata {
     pub title: Option<String>,
     pub duration_secs: Option<f64>,
     /// A hosted thumbnail image URL for the queue to show directly (the
-    /// Android app loads it itself; the daemon never fetches or proxies it)
+    /// Android app loads it itself; the server never fetches or proxies it)
     /// -- `yt-dlp -j`'s own `thumbnail` field, already an absolute URL on
     /// YouTube's CDN.
     pub thumbnail_url: Option<String>,

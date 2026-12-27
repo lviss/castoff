@@ -85,10 +85,10 @@ const PUSH_TICK_INTERVAL: Duration = Duration::from_secs(1);
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // The daemon's own log goes to stderr, with mpv's, Cage's and the browser
+    // The server's own log goes to stderr, with mpv's, Cage's and the browser
     // engine's diagnostics -- journald captures it on the appliance, and it is
     // the stream a caller reading "the console" sees. (stdout is left free,
-    // and not every environment that runs the daemon under a compositor
+    // and not every environment that runs the server under a compositor
     // forwards a child's stdout at all; `tracing`'s default is stdout.)
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -175,7 +175,7 @@ async fn handle_connection(socket: TcpStream, player: Arc<Player>) -> Result<()>
 /// `Playing`. No periodic tick at all while idle/paused: the `tokio::select!`
 /// arm below is only even considered when `last_state == Playing`, so this
 /// task is purely event-driven (an `.await` on the channel) the rest of the
-/// time, consistent with the daemon's no-polling design principle. Returns
+/// time, consistent with the server's no-polling design principle. Returns
 /// (ending the task) once the socket can no longer be written to; `player`'s
 /// `watch::Sender` outliving every connection means `rx.changed()` itself
 /// never errors here in practice.
@@ -185,7 +185,7 @@ async fn push_updates(writer: SharedWriter, player: Arc<Player>) {
     // The queue push has no periodic tick of its own: unlike playback
     // position, the queue only ever changes on a discrete event (an add, an
     // auto-advance, or a jump), so it is purely event-driven, consistent
-    // with the daemon's no-polling design principle.
+    // with the server's no-polling design principle.
     let mut queue_rx = player.subscribe_queue();
 
     let mut interval = tokio::time::interval(PUSH_TICK_INTERVAL);
@@ -199,7 +199,7 @@ async fn push_updates(writer: SharedWriter, player: Arc<Player>) {
         tokio::select! {
             changed = rx.changed() => {
                 if changed.is_err() {
-                    return; // Player dropped (daemon shutting down).
+                    return; // Player dropped (server shutting down).
                 }
                 let status = rx.borrow_and_update().clone();
                 let written = match write_update(&writer, &status).await {
@@ -246,7 +246,7 @@ async fn push_updates(writer: SharedWriter, player: Arc<Player>) {
             }
             changed = queue_rx.changed() => {
                 if changed.is_err() {
-                    return; // Player dropped (daemon shutting down).
+                    return; // Player dropped (server shutting down).
                 }
                 let state = queue_rx.borrow_and_update().clone();
                 if write_queue_state(&writer, &state).await.is_err() {
@@ -576,7 +576,7 @@ mod tests {
     /// A second connection that never sends a command of its own must still
     /// see a `PlaybackUpdate` pushed onto its socket the moment a *different*
     /// connection's command changes playback state -- the core ask of this
-    /// task: no more polling the daemon to find out something happened
+    /// task: no more polling the server to find out something happened
     /// elsewhere.
     #[tokio::test]
     async fn a_command_on_one_connection_pushes_an_update_to_another() {
@@ -724,7 +724,7 @@ mod tests {
         let mut client = ClientStream::connect(addr).await.expect("connect");
 
         // A short synthetic clip that reaches end-of-file on its own, so the
-        // daemon's eof watcher (not a client Stop) is what ends playback.
+        // server's eof watcher (not a client Stop) is what ends playback.
         let play = fcast::PlayMessage {
             url: Some("av://lavfi:testsrc=size=64x64:rate=10:duration=3".to_string()),
             ..Default::default()
@@ -827,7 +827,7 @@ mod tests {
             .expect("send first Play");
         // `state == Playing` alone is not enough here: it flips as soon as
         // mpv's own idle-active/pause properties settle, which can race ahead
-        // of the daemon's internal "genuinely rendering, not merely loading"
+        // of the server's internal "genuinely rendering, not merely loading"
         // signal (`Player::is_idle`, gated on `overlay.rs`'s
         // `PlaybackRestart` -> `reveal` fade completing) that queueing
         // decisions actually use. Wait for `time` to actually be advancing

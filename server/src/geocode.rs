@@ -5,7 +5,7 @@
 //! network lookup and no API key: resolved against a
 //! vendored, trimmed GeoNames `cities15000` extract (minimum population
 //! 15,000; name, lat, lon, country code, admin1 code, population --
-//! `daemon/assets/cities15000.tsv`, credited in docs/DEVELOPMENT.md's
+//! `server/assets/cities15000.tsv`, credited in docs/DEVELOPMENT.md's
 //! "Credits / prior art"), `include_str!`'d so the Nix sandboxed build (git-tracked sources
 //! only, see `AGENTS.md`) can see it. 34,257 rows is small enough that a
 //! plain linear haversine scan, computed once per wallpaper rotation, needs
@@ -52,7 +52,7 @@ fn cities() -> &'static [City] {
     CITIES.get_or_init(|| parse_cities(CITIES_TSV)).as_slice()
 }
 
-/// Parses `daemon/assets/cities15000.tsv`'s header-less, tab-separated rows
+/// Parses `server/assets/cities15000.tsv`'s header-less, tab-separated rows
 /// (`name, lat, lon, country code, admin1 code, population` -- population is
 /// only present in the vendored file for provenance/potential future use and
 /// is not read here). A row that fails to parse is skipped rather than
