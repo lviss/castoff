@@ -18,6 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use libmpv2::events::{Event, PropertyData};
 use libmpv2::{Format, Mpv};
+use tracing::warn;
 
 use crate::settings::SettingsStore;
 
@@ -565,7 +566,22 @@ fn maybe_rotate_wallpaper(
         let state = state.lock().unwrap();
         state.generation == generation && state.current == Some(screen)
     };
-    if !still_current || mpv.command("loadfile", &[path_str, "replace"]).is_err() {
+    if !still_current {
+        return;
+    }
+    // Set just before this `loadfile`, not once at startup: a remote
+    // `SetIdleSettings` can change this live (see `settings::SettingsStore`'s
+    // doc comment), and mpv's `panscan` is a persistent property, not a
+    // per-`loadfile` argument -- it must be (re)applied on every rotation so
+    // a setting change takes effect on the next image, not just a future
+    // restart. `panscan=1` zooms/crops the image to fill the frame with no
+    // black bars; `panscan=0` is the historical fit-with-bars behavior (see
+    // `settings::IdleSettings::zoom_to_fill`).
+    let panscan = if settings.get().zoom_to_fill { 1.0 } else { 0.0 };
+    if let Err(e) = mpv.set_property("panscan", panscan) {
+        warn!(error = ?e, panscan, "failed to set panscan before wallpaper loadfile");
+    }
+    if mpv.command("loadfile", &[path_str, "replace"]).is_err() {
         return;
     }
     // Read once per rotation (not on every ~1s redraw tick) -- see

@@ -240,22 +240,23 @@ and only the resulting id/URL crosses FCast, in an ordinary `Play`:
 
 ### Idle-screen settings (private extension)
 
-Two idle-screen display settings are remotely get/settable, so the Android app (a separate,
+Three idle-screen display settings are remotely get/settable, so the Android app (a separate,
 not-yet-built follow-up task) can change them without any new server-side work: the idle clock's
-display format, and how long each idle-screen picture is shown before
-[rotating to the next one](#image-uploads-private-extension). Three new opcodes beyond
+display format, how long each idle-screen picture is shown before
+[rotating to the next one](#image-uploads-private-extension), and whether a picture is zoomed to
+fill the display or fit inside it with bars. Three new opcodes beyond
 `SetImageWallpaper`/`ImageWallpaperUpdate`'s 20-21, following the same single-combined-message
 pattern:
 
 - **Getting the current settings.** `RequestIdleSettings` (opcode 22, no body) replies with
   `IdleSettingsUpdate` (opcode 24):
   ```json
-  {"generationTime": 1699999999999, "twentyFourHourClock": true, "pictureDurationSecs": 60}
+  {"generationTime": 1699999999999, "twentyFourHourClock": true, "pictureDurationSecs": 60, "zoomToFill": false}
   ```
-- **Setting both settings.** `SetIdleSettings` (opcode 23) carries both fields at once -- there is
-  no way to change just one without resending the other's current value:
+- **Setting all settings.** `SetIdleSettings` (opcode 23) carries every field at once -- there is
+  no way to change just one without resending the others' current values:
   ```json
-  {"twentyFourHourClock": false, "pictureDurationSecs": 300}
+  {"twentyFourHourClock": false, "pictureDurationSecs": 300, "zoomToFill": true}
   ```
   The server replies with the same `IdleSettingsUpdate` shape `RequestIdleSettings` does, confirming
   what was just set. See [`server/src/fcast.rs`](../server/src/fcast.rs) for the exact
@@ -269,8 +270,17 @@ pattern:
   own UI (the follow-up task) is expected to offer a fixed set of choices -- 10s, 30s, 1m, 5m, 10m,
   30m -- but the server itself accepts any value, the same way `SetVolume`/`SetSpeed` accept any
   number rather than enforcing a fixed set of levels.
-- **Persistence.** Both settings are written to `idle_settings.json`, next to the play queue's own
-  persistence file, using the same state-directory resolution and write-then-rename/
+- **`zoomToFill`.** `true` zooms/crops each idle-screen wallpaper image to fill the display with no
+  black bars; `false` fits the whole image inside the canvas, letterboxed/pillarboxed when its
+  aspect ratio doesn't match the display. Defaults to `false` (fit-with-bars) -- the wallpaper's
+  original, pre-setting behavior always fit the image with bars, so this default preserves that
+  instead of silently changing existing behavior. Implemented by setting mpv's own `panscan`
+  property (`1` zoomed, `0` fit) before each wallpaper `loadfile`
+  (`idle_screen.rs`'s `maybe_rotate_wallpaper`), the standard mpv mechanism for this, rather than
+  daemon-side scaling/cropping logic; scoped to the idle-screen wallpaper path only, real video/
+  media playback (`Player::play`) is unaffected.
+- **Persistence.** All three settings are written to `idle_settings.json`, next to the play queue's
+  own persistence file, using the same state-directory resolution and write-then-rename/
   missing-file-loads-as-defaults pattern `queue.rs` uses for the play queue -- see
   [`server/src/settings.rs`](../server/src/settings.rs). A change takes effect immediately (the idle
   screen's own ~1s redraw timer reads the current settings live) and survives a server restart.

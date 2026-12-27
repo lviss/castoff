@@ -5531,6 +5531,36 @@ mod tests {
         );
     }
 
+    /// `zoom_to_fill` must drive mpv's own `panscan` property on a wallpaper
+    /// rotation -- see `idle_screen.rs`'s `maybe_rotate_wallpaper` -- rather
+    /// than some daemon-side scaling/cropping. Asserted against mpv's real
+    /// property read-back, the same way other idle-screen tests assert on
+    /// real mpv state rather than rendered pixels (see `AGENTS.md`).
+    #[test]
+    fn zoom_to_fill_setting_sets_mpvs_panscan_property_on_wallpaper_rotation() {
+        let player = headless_player();
+        player.set_idle_settings(IdleSettings {
+            twenty_four_hour: true,
+            picture_duration_secs: 60,
+            zoom_to_fill: true,
+        });
+        let images = player.image_store();
+        let stored = images.store(MINIMAL_PNG, "image/png").expect("store test image");
+        assert!(images.set_wallpaper(&stored.id, true), "id must be found");
+
+        wait_until(
+            &player.mpv,
+            |mpv| !mpv.get_property::<bool>("idle-active").unwrap_or(true),
+            "the idle-screen rotation to load the tagged wallpaper image",
+        );
+
+        let panscan: f64 = player.mpv.get_property("panscan").unwrap_or(0.0);
+        assert_eq!(
+            panscan, 1.0,
+            "zoom_to_fill = true must set mpv's panscan to 1 (zoomed, no black bars)"
+        );
+    }
+
     /// A wallpaper photo that does carry a plausible EXIF `DateTimeOriginal`
     /// must have it surfaced for idle-screen display under the clock (see
     /// `idle_screen.rs`'s `clock_fg_ass`), read from the photo's own
@@ -5610,6 +5640,7 @@ mod tests {
         let settings = player.idle_settings();
         assert!(settings.twenty_four_hour);
         assert_eq!(settings.picture_duration_secs, 60);
+        assert!(!settings.zoom_to_fill);
     }
 
     /// `set_idle_settings` must both take effect immediately (read back via
@@ -5632,6 +5663,7 @@ mod tests {
         let new_settings = IdleSettings {
             twenty_four_hour: false,
             picture_duration_secs: 300,
+            zoom_to_fill: true,
         };
         player.set_idle_settings(new_settings);
         assert_eq!(player.idle_settings(), new_settings);
@@ -5659,6 +5691,7 @@ mod tests {
         player.set_idle_settings(IdleSettings {
             twenty_four_hour: true,
             picture_duration_secs: 1,
+            zoom_to_fill: false,
         });
         let images = player.image_store();
         let first = images.store(MINIMAL_PNG, "image/png").expect("store first image");

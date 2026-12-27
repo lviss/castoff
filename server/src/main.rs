@@ -380,6 +380,7 @@ async fn dispatch(writer: &SharedWriter, player: &Arc<Player>, frame: fcast::Fra
             info!(
                 twenty_four_hour_clock = msg.twenty_four_hour_clock,
                 picture_duration_secs = msg.picture_duration_secs,
+                zoom_to_fill = msg.zoom_to_fill,
                 "received SetIdleSettings"
             );
             let p = Arc::clone(player);
@@ -387,6 +388,7 @@ async fn dispatch(writer: &SharedWriter, player: &Arc<Player>, frame: fcast::Fra
                 p.set_idle_settings(IdleSettings {
                     twenty_four_hour: msg.twenty_four_hour_clock,
                     picture_duration_secs: msg.picture_duration_secs,
+                    zoom_to_fill: msg.zoom_to_fill,
                 })
             })
             .await?;
@@ -449,6 +451,7 @@ async fn send_idle_settings(writer: &SharedWriter, player: &Arc<Player>) -> Resu
         generation_time: player::now_millis(),
         twenty_four_hour_clock: settings.twenty_four_hour,
         picture_duration_secs: settings.picture_duration_secs,
+        zoom_to_fill: settings.zoom_to_fill,
     };
     let mut w = writer.lock().await;
     fcast::write_message(&mut w.write, Opcode::IdleSettingsUpdate, &reply).await?;
@@ -935,10 +938,15 @@ mod tests {
             defaults.picture_duration_secs, 60,
             "default picture duration must be 1 minute"
         );
+        assert!(
+            !defaults.zoom_to_fill,
+            "default wallpaper display must be fit-with-bars, not zoomed to fill"
+        );
 
         let set = SetIdleSettingsMessage {
             twenty_four_hour_clock: false,
             picture_duration_secs: 600,
+            zoom_to_fill: true,
         };
         let body = serde_json::to_vec(&set).expect("encode SetIdleSettings");
         fcast::write_frame(&mut client, Opcode::SetIdleSettings, &body)
@@ -947,6 +955,7 @@ mod tests {
         let reply = read_idle_settings(&mut client).await;
         assert!(!reply.twenty_four_hour_clock);
         assert_eq!(reply.picture_duration_secs, 600);
+        assert!(reply.zoom_to_fill);
 
         fcast::write_empty(&mut client, Opcode::RequestIdleSettings)
             .await
@@ -959,6 +968,10 @@ mod tests {
         assert_eq!(
             after_set.picture_duration_secs, 600,
             "the changed picture duration must stick"
+        );
+        assert!(
+            after_set.zoom_to_fill,
+            "the changed zoom-to-fill setting must stick"
         );
 
         client.shutdown().await.ok();
