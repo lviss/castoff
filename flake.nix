@@ -26,9 +26,15 @@
     # own pinned nixpkgs, and that pin only affects the aarch64-linux
     # outputs it feeds, not this flake's x86_64-linux ones.
     nixos-raspberrypi.url = "github:nvmd/nixos-raspberrypi";
+    # GitOps auto-deploy: pulls this repo's `main` branch and
+    # rebuild-switches to it automatically, so a deployed appliance picks up
+    # new releases without a manual `nixos-rebuild switch`. See
+    # `services.comin` in nix/tv-box.nix.
+    comin.url = "github:nlewo/comin";
+    comin.inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { self, nixpkgs, nixpkgs-unstable, nixos-raspberrypi }:
+  outputs = { self, nixpkgs, nixpkgs-unstable, nixos-raspberrypi, comin }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forEachSystem = nixpkgs.lib.genAttrs systems;
@@ -135,7 +141,16 @@
       tv-box-system = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
         specialArgs = { castoffDaemon = castoffDaemon.x86_64-linux; };
-        modules = [ ./nix/tv-box.nix ./nix/tv-box-x86_64.nix ];
+        modules = [
+          comin.nixosModules.default
+          # comin's `services.comin.package` (its default, used
+          # unconditionally once enabled) resolves through `pkgs.comin`,
+          # which only exists via comin's own overlay -- it is not packaged
+          # in nixpkgs itself.
+          { nixpkgs.overlays = [ comin.overlays.default ]; }
+          ./nix/tv-box.nix
+          ./nix/tv-box-x86_64.nix
+        ];
       };
 
       # The Raspberry Pi 4 appliance configuration: nix/tv-box.nix's
@@ -160,7 +175,12 @@
       # and docs/DEVELOPMENT.md's "Raspberry Pi 4 image internals" section.
       tv-box-rpi4-system = nixos-raspberrypi.lib.nixosSystemFull {
         specialArgs = { castoffDaemon = castoffDaemon.aarch64-linux; };
-        modules = [ ./nix/tv-box.nix ./nix/tv-box-rpi4.nix ];
+        modules = [
+          comin.nixosModules.default
+          { nixpkgs.overlays = [ comin.overlays.default ]; }
+          ./nix/tv-box.nix
+          ./nix/tv-box-rpi4.nix
+        ];
       };
     in
     {

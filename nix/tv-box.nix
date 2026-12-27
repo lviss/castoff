@@ -114,6 +114,20 @@
 
   networking.networkmanager.enable = lib.mkDefault true;
 
+  # GitOps auto-deploy: comin polls this public repo's `main` branch and
+  # rebuild-switches to it automatically, so a deployed appliance stays
+  # current without a manual `nixos-rebuild switch`. The repo is public, so
+  # no `auth.access_token_path`/deploy key is needed to read it. Disabled in
+  # the VM below -- see that block.
+  services.comin = {
+    enable = true;
+    remotes = [{
+      name = "origin";
+      url = "https://github.com/lviss/castoff.git";
+      branches.main.name = "main";
+    }];
+  };
+
   time.timeZone = lib.mkDefault "UTC";
   system.stateVersion = lib.mkDefault "24.11";
 
@@ -129,6 +143,12 @@
   # See docs/DEVELOPMENT.md's "NixOS VM, no TV hardware required" for what the VM looks
   # like from outside, and AGENTS.md for the measurements behind each knob.
   virtualisation.vmVariant = {
+    # The VM preview is an ephemeral, throwaway dev/preview build, not a
+    # deployed appliance -- auto-pulling and rebuild-switching inside it
+    # doesn't make sense, and would make the preview depend on network
+    # access it otherwise doesn't need.
+    services.comin.enable = lib.mkForce false;
+
     virtualisation = {
       graphics = true;
       memorySize = 4096;
