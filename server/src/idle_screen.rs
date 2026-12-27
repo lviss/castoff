@@ -399,6 +399,15 @@ impl IdleScreenController {
                 // drops and re-takes the state lock around the `operation`
                 // lock/`loadfile`: a real `Play`/`Stop` could have taken over
                 // in that window, and this redraw must not land on top of it.
+                // Held through the draw below too (not just the re-check):
+                // `Player::play`/`stop` hold `operation` for their whole
+                // cross-resource handoff, including `play_media`'s own
+                // panscan reset before its `loadfile` -- without holding it
+                // here too, a `Play` landing between the re-check and
+                // `apply_zoom_to_fill` could reset panscan to 0 for real
+                // video and then lose the race to this tick setting it back
+                // to 1, silently zooming the now-playing video.
+                let _operation = operation.lock().unwrap();
                 let (still_current, on_wallpaper, detail_label) = {
                     let state = state.lock().unwrap();
                     (
