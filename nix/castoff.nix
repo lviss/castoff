@@ -124,7 +124,7 @@
     remotes = [{
       name = "origin";
       url = "https://github.com/lviss/castoff.git";
-      branches.main.name = "main";
+      branches.main.name = "dev";
     }];
   };
 
