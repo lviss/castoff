@@ -1367,7 +1367,8 @@ impl Player {
     }
 
     /// Set the idle-screen settings (`Opcode::SetIdleSettings`): clock
-    /// format and idle-picture rotation interval. Persisted immediately
+    /// format, idle-picture rotation interval, and whether a wallpaper
+    /// image is zoomed to fill the display. Persisted immediately
     /// (`SettingsStore::set`) and picked up live by the idle screen's own
     /// render/rotation code on its next ~1s tick -- no restart needed.
     pub fn set_idle_settings(&self, settings: IdleSettings) {

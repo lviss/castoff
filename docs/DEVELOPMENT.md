@@ -65,7 +65,7 @@ Implemented opcodes (all of FCast v2's playback-control surface):
 | `SetImageWallpaper` (20, private extension) | sender -> receiver | tags or untags a previously-uploaded image (by the id the upload endpoint returned) for idle-screen wallpaper rotation; replies with `ImageWallpaperUpdate` (see [Image uploads (private extension)](#image-uploads-private-extension)) |
 | `ImageWallpaperUpdate` (21, private extension) | receiver -> sender | confirms the wallpaper tag `SetImageWallpaper` just set |
 | `RequestIdleSettings` (22, private extension) | sender -> receiver | replies with `IdleSettingsUpdate` (see [Idle-screen settings (private extension)](#idle-screen-settings-private-extension)) |
-| `SetIdleSettings` (23, private extension) | sender -> receiver | sets the idle-screen clock format and picture-rotation duration (`SetIdleSettingsMessage`); replies with `IdleSettingsUpdate` |
+| `SetIdleSettings` (23, private extension) | sender -> receiver | sets the idle-screen clock format, picture-rotation duration, and zoom-to-fill setting (`SetIdleSettingsMessage`); replies with `IdleSettingsUpdate` |
 | `IdleSettingsUpdate` (24, private extension) | receiver -> sender | the current idle-screen settings; sent as the reply to either `RequestIdleSettings` or `SetIdleSettings` |
 | `RemoteCommand` (25, private extension) | sender -> receiver | sends a directional/select command (`MoveUp`/`MoveDown`/`MoveLeft`/`MoveRight`/`Select`/`Back`) to whichever source currently accepts one -- today, a displayed Jellyfin page (see [How Jellyfin control works](#how-jellyfin-control-works)); replies with `PlaybackUpdate`. Errors if no such source is displayed |
 

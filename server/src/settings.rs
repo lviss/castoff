@@ -129,7 +129,7 @@ impl IdleSettings {
 /// render and wallpaper-rotation code reads it live on every redraw (so a
 /// remote change takes effect on the next ~1s tick, no restart needed). A
 /// plain `Arc<Mutex<IdleSettings>>` rather than e.g. separate atomics per
-/// field: both fields always change together (one `SetIdleSettings`
+/// field: all fields always change together (one `SetIdleSettings`
 /// message), and reads happen at most once a second.
 #[derive(Clone)]
 pub(crate) struct SettingsStore {

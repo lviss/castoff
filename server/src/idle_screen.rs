@@ -275,9 +275,9 @@ pub(crate) struct IdleScreenController {
     /// backdrop alone -- unset entirely in the same test constructors that
     /// pass no `on_eof`.
     on_wallpaper_tick: Option<OnWallpaperTick>,
-    /// Current clock format and wallpaper-rotation interval, read live on
-    /// every redraw -- see `settings::SettingsStore`'s doc comment for why a
-    /// remote change needs no restart.
+    /// Current clock format, wallpaper-rotation interval, and zoom-to-fill
+    /// setting, read live on every redraw -- see `settings::SettingsStore`'s
+    /// doc comment for why a remote change needs no restart.
     settings: SettingsStore,
     /// Every refresh thread `show` has ever spawned (see its doc comment),
     /// test-only teardown so `shutdown_refresh_threads` can stop and join
