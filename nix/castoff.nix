@@ -128,7 +128,7 @@
     }];
   };
 
-  time.timeZone = lib.mkDefault "UTC";
+  time.timeZone = lib.mkDefault "America/Los_Angeles";
   system.stateVersion = lib.mkDefault "24.11";
 
   # Everything below is the *VM-only* half of this module. NixOS's own
