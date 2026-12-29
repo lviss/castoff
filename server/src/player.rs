@@ -388,7 +388,7 @@ impl Player {
         // an X display, so *playing* anything wakes the same doomed
         // Xwayland even with the context pinned above. The VM has no
         // hardware decoder to find anyway, so it overrides this default to
-        // `no` (`nix/tv-box.nix`'s vmVariant).
+        // `no` (`nix/castoff.nix`'s vmVariant).
         //
         // The shipped default is plain `auto-safe`, *not* `auto-safe,v4l2m2m-copy`.
         // Appending `v4l2m2m-copy` (the V4L2 memory-to-memory hardware-decode

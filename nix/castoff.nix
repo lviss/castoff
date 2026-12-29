@@ -19,8 +19,8 @@
 # everything that doesn't care what's underneath it (Cage/kiosk setup, the
 # Castoff Server, audio, firewall, avahi, power trimming). Each
 # concrete target layers its own hardware/filesystem/bootloader glue on top
-# of this: `nix/tv-box-x86_64.nix` for the generic x86_64-linux placeholders
-# (VM + installable-to-any-"nixos"-labeled-disk), `nix/tv-box-rpi4.nix` for
+# of this: `nix/castoff-x86_64.nix` for the generic x86_64-linux placeholders
+# (VM + installable-to-any-"nixos"-labeled-disk), `nix/castoff-rpi.nix` for
 # the Raspberry Pi 4 hardware modules from `nixos-raspberrypi`. See
 # `flake.nix` for how each target's module list is assembled.
 {
@@ -134,7 +134,7 @@
   # Everything below is the *VM-only* half of this module. NixOS's own
   # `virtualisation.vmVariant` (nixos/modules/virtualisation/build-vm.nix) is
   # the supported hook for "configuration that only applies to the VM built by
-  # `nixos-rebuild build-vm`": the flake's `tv-box-vm` package is
+  # `nixos-rebuild build-vm`": the flake's `castoff-vm` package is
   # `config.system.build.vm`, which is `virtualisation.vmVariant`, so both
   # documented ways of booting the VM build this same configuration -- and
   # the appliance itself never even evaluates it. Nothing here changes what
@@ -307,7 +307,7 @@
     # `wayland` context keeps it off X11 entirely (so Xwayland never starts)
     # and on the Wayland/EGL path it already uses on the x86_64 appliance,
     # where auto-detection reaches it first (the Pi 4 target pins the same
-    # knob for an unrelated reason -- see `nix/tv-box-rpi4.nix`).
+    # knob for an unrelated reason -- see `nix/castoff-rpi.nix`).
     services.cage.environment.CASTOFF_MPV_GPU_CONTEXT = "wayland";
 
     # The same X11 wakeup, one layer down: `hwdec=auto-safe` (the x86_64

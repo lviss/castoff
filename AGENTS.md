@@ -341,7 +341,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   the unit test `a_second_webpage_play_replaces_the_first_engine` and the e2e test
   `casting_a_webpage_puts_that_page_on_screen_and_stop_returns_to_idle`, which drives the same jump
   over the wire). The queue is persisted as JSON (write-then-rename) to
-  `queue::default_state_path()` and reloaded at `Player::build`; `nix/tv-box.nix` gives the
+  `queue::default_state_path()` and reloaded at `Player::build`; `nix/castoff.nix` gives the
   `cage-tty1` unit a systemd `StateDirectory=castoff` for this. A jump command (not a plain `Play`)
   legitimately produces *two* `QueueState` frames on the wire, not one: `play_jumped_item` publishes
   the new position via the queue-changed watch channel (picked up by `push_updates`) *and*
@@ -390,10 +390,10 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   investigation it followed at
   `/ai/firstmate/data/castoff-daemon-webpage-display/single-window-investigation.md`).
 
-- The NixOS VM preview (`nix build .#tv-box-vm` / `nixos-rebuild build-vm --flake .#tv-box`) is
+- The NixOS VM preview (`nix build .#castoff-vm` / `nixos-rebuild build-vm --flake .#castoff`) is
   a *separate* surface from the appliance, and all of its wiring lives in one place:
-  `virtualisation.vmVariant` in `nix/tv-box.nix`. The flake's `tv-box-vm` package is
-  `nixosConfigurations.tv-box.config.system.build.vm`, which *is* that vmVariant (NixOS's own
+  `virtualisation.vmVariant` in `nix/castoff.nix`. The flake's `castoff-vm` package is
+  `nixosConfigurations.castoff.config.system.build.vm`, which *is* that vmVariant (NixOS's own
   `build-vm` hook, `nixos/modules/virtualisation/build-vm.nix`), so both documented commands build
   the same closure and neither touches the real box. Keep both properties: do not reintroduce a
   second `nixosConfiguration` for the VM, and do not put VM-only settings in the shared part of the
@@ -417,7 +417,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
     `server/src/player.rs` knobs -- `CASTOFF_MPV_GPU_CONTEXT=wayland` and `CASTOFF_MPV_HWDEC=no`
     (unset on the x86_64 appliance, where auto-detection already reaches Wayland and the hwdec
     probes find real hardware; the Pi 4 target pins `CASTOFF_MPV_GPU_CONTEXT=wayland` too, but for
-    an unrelated Vulkan-swapchain issue -- see `nix/tv-box-rpi4.nix`). Do not "fix" this by
+    an unrelated Vulkan-swapchain issue -- see `nix/castoff-rpi.nix`). Do not "fix" this by
     unsetting `DISPLAY` globally or by disabling Xwayland for
     the appliance: `-vga virtio` alone does not fix it (Xwayland refuses glamor on llvmpipe even
     with a render node present), and `vo=wlshm` is not an alternative -- this mpv/wlroots pair kills
@@ -438,7 +438,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
     already defaulted sanely). One core is not enough for this VM's all-software stack (Cage, mpv
     and Chromium all draw through llvmpipe, which itself wants several cores) -- measured on a
     16-core host, boot-to-FCast-ready plus a Chromium cast rendering went from 300+ seconds at 1
-    core to ~33 seconds at 4. `nix/tv-box.nix` sets `cores = 4` and `memorySize = 4096` for this.
+    core to ~33 seconds at 4. `nix/castoff.nix` sets `cores = 4` and `memorySize = 4096` for this.
   - **Resizing the QEMU window does not, by itself, resize what Cage renders**, even though
     `-vga virtio`'s device already supports it end-to-end on the QEMU/kernel side: a window resize
     reaches the guest for free (confirmed with `udevadm monitor --subsystem-match=drm` while
@@ -459,7 +459,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
     though: it implements `wlr-output-management-v1` (`output.c`'s `handle_output_manager_apply`),
     which is exactly what `wlr-randr` speaks, and `wlr-randr --output <name> --custom-mode <W>x<H>`
     was confirmed (via `screendump`) to switch Cage's actual rendered resolution to an arbitrary
-    exact size, not just one of the connector's pre-baked EDID modes. `nix/tv-box.nix` wires this
+    exact size, not just one of the connector's pre-baked EDID modes. `nix/castoff.nix` wires this
     up for real with a udev rule (`SUBSYSTEM=="drm", ACTION=="change"`) that re-reads the live sysfs
     mode and pushes it through `wlr-randr`, run via `systemd-run --no-block` (so the udev worker
     never blocks on it) as the `kiosk` user via `runuser` (only that user can reach Cage's Wayland
@@ -499,16 +499,16 @@ This file is the project's committed home for project-intrinsic agent knowledge:
     acquiring it, not just before -- the same "operation lock serializes whole play/stop
     operations" discipline `player.rs` already documents, extended to this timer so a real
     `Play`/`Stop` racing the rotation can never be clobbered by a stale wallpaper swap.
-- `nixosConfigurations.tv-box-rpi4` / `packages.aarch64-linux.tv-box-rpi4-image` build a flashable
+- `nixosConfigurations.castoff-rpi` / `packages.aarch64-linux.castoff-rpi-image` build a flashable
   Raspberry Pi 4 SD image via [`nixos-raspberrypi`](https://github.com/nvmd/nixos-raspberrypi)
   (github:nvmd/nixos-raspberrypi), a separate flake input from this project's main `nixpkgs` pin --
   its hardware modules are validated against its own pinned nixpkgs, so it is deliberately not
   `nixpkgs.follows`-ed. `flake.nix` builds it with `lib.nixosSystemFull` (the same "full"
   RPi-optimised package set `lib.nixosInstaller` uses) plus that flake's `sd-image` module, imported
-  directly by `nix/tv-box-rpi4.nix` rather than through `lib.nixosInstaller` itself.
+  directly by `nix/castoff-rpi.nix` rather than through `lib.nixosInstaller` itself.
   `nixosInstaller` also pulls in `raspberrypi-installer.nix`, and through it nixpkgs'
   `profiles/installation-device.nix` -- the profile for installation *media*, confirmed by reading
-  it directly to force-enable `documentation.*` (overriding `nix/tv-box.nix`'s deliberate
+  it directly to force-enable `documentation.*` (overriding `nix/castoff.nix`'s deliberate
   closure-trimming), create a passwordless "nixos" account *and* a passwordless root account,
   autologin "nixos" at the console, and set `services.openssh.settings.PermitRootLogin = mkDefault
   "yes"` -- none of which belongs on a deployed, SSH-reachable appliance. `sd-image` alone (without
@@ -519,24 +519,24 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   disks -- not what this project uses). `raspberrypi-installer.nix` did carry one real,
   unrelated-to-"installer media" fix worth keeping regardless -- `boot.swraid.enable = false`, since
   RPi's initrd fails partway through writing itself with swraid's auto-assembly probing active --
-  `nix/tv-box-rpi4.nix` re-applies that fix directly now that the module bringing it isn't imported.
+  `nix/castoff-rpi.nix` re-applies that fix directly now that the module bringing it isn't imported.
   `nixosSystemFull` (like its siblings, including `nixosInstaller`) automatically injects
-  `nixos-raspberrypi` itself into every module's `specialArgs`, so `nix/tv-box-rpi4.nix` can just
+  `nixos-raspberrypi` itself into every module's `specialArgs`, so `nix/castoff-rpi.nix` can just
   reference it without `flake.nix` wiring that by hand. `config.system.build.sdImage`'s output
   (`nix build`'s `./result` symlink) is a *directory*, not the compressed image file itself -- the
   actual file lives inside it at `sd-image/<name>.img.zst`; decompress that path with `zstd -d`
   before `dd`, not `./result` directly.
-  `nix/tv-box.nix` (the shared kiosk config: Cage/`kiosk` user, the server service, audio,
-  firewall, avahi, power trimming) is target-independent; `nix/tv-box-x86_64.nix` and
-  `nix/tv-box-rpi4.nix` are the two per-target hardware/filesystem/bootloader layers on top of it
-  (generic x86_64 placeholders for `tv-box`/`tv-box-vm`, real Pi 4 hardware modules for
-  `tv-box-rpi4`), assembled per-target in `flake.nix`.
+  `nix/castoff.nix` (the shared kiosk config: Cage/`kiosk` user, the server service, audio,
+  firewall, avahi, power trimming) is target-independent; `nix/castoff-x86_64.nix` and
+  `nix/castoff-rpi.nix` are the two per-target hardware/filesystem/bootloader layers on top of it
+  (generic x86_64 placeholders for `castoff`/`castoff-vm`, real Pi 4 hardware modules for
+  `castoff-rpi`), assembled per-target in `flake.nix`.
   This sandbox has no `aarch64-linux` builder and no `aarch64-linux` QEMU user-mode emulation
   configured (no `boot.binfmt.emulatedSystems`, nothing under `/proc/sys/fs/binfmt_misc`) -- a
   direct, non-dry-run `nix build` of any `aarch64-linux` output fails with a genuine `error:
   Cannot build ... Reason: platform mismatch, Required system: 'aarch64-linux', Current system:
   'x86_64-linux'`. `nix flake check --all-systems` and `nix build --dry-run` still fully evaluate
-  every `aarch64-linux` output (including `nixosConfigurations.tv-box-rpi4`, which `nix flake
+  every `aarch64-linux` output (including `nixosConfigurations.castoff-rpi`, which `nix flake
   check` evaluates even without `--all-systems`, since NixOS-configuration evaluation isn't
   system-gated the way `packages`/`checks` realization is) and resolve the whole build closure with
   no errors -- `nix flake check --all-systems` reports "all checks passed!" for `aarch64-linux`
@@ -546,7 +546,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   test needs real hardware or a genuine `aarch64-linux` builder.
 - `flake.nix`'s `castoffServerFor` sets `doCheck = false` for `aarch64-linux` only (`x86_64-linux`
   keeps its full `checkPhase`, including the heavy Cage/Chromium `postCheck` e2e test, unchanged).
-  On the common path of building `tv-box-rpi4-image` from an x86_64-linux machine via
+  On the common path of building `castoff-rpi-image` from an x86_64-linux machine via
   `boot.binfmt.emulatedSystems`, Nix treats aarch64-linux as a same-`system` (not cross-compiled)
   build and QEMU user-mode-emulates every build/check step, and emulating the test binary --
   above all the Cage+Chromium e2e test -- is unreliable for this purpose: it can segfault the
@@ -554,7 +554,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   target happens on real Pi 4 hardware instead; do not try to make QEMU emulation reliable enough
   to test under instead.
 
-- `tv-box-rpi4`'s unattended Wi-Fi join (`nix/tv-box-rpi4.nix`) sources SSID/PSK from a plain
+- `castoff-rpi`'s unattended Wi-Fi join (`nix/castoff-rpi.nix`) sources SSID/PSK from a plain
   `KEY=value` file, `/etc/castoff/wifi-credentials.env`, via NetworkManager's own
   `ensureProfiles.environmentFiles` (`$VARIABLE` placeholders in the declared profile, substituted
   by `envsubst` from that file at service start -- see the option's own doc comment in

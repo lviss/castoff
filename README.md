@@ -58,7 +58,7 @@ This builds a complete, ready-to-boot SD card image -- flash it and the Pi boots
 appliance, no separate install step:
 
 ```sh
-nix build --accept-flake-config --system aarch64-linux .#packages.aarch64-linux.tv-box-rpi4-image
+nix build --accept-flake-config --system aarch64-linux .#packages.aarch64-linux.castoff-rpi-image
 ```
 
 (Building this on an `x86_64-linux` machine, the common case, needs `aarch64-linux` build support
@@ -88,7 +88,7 @@ Skipping this is fine too -- the OS still boots and works over Ethernet, it just
 
 **First boot.** Put the card in the Pi, connect it to power and a network, and boot it.
 The box advertises itself
-as `castoff-rpi4.local` and is reachable over SSH (`ssh kiosk@castoff-rpi4.local`, password
+as `castoff-rpi.local` and is reachable over SSH (`ssh kiosk@castoff-rpi.local`, password
 `castoff` -- change it after logging in).
 
 ## Casting from a computer
@@ -104,7 +104,7 @@ scripts/cast.sh --help   # full command list
 ```
 
 Run it from `nix develop` in this repo (or install `perl`/`jq`/`curl` yourself); it defaults to
-`127.0.0.1`, or point it at a real box with `CASTOFF_HOST=castoff-rpi4.local scripts/cast.sh ...`.
+`127.0.0.1`, or point it at a real box with `CASTOFF_HOST=castoff-rpi.local scripts/cast.sh ...`.
 
 ## Casting from a phone
 
@@ -120,7 +120,7 @@ internals, running a throwaway NixOS VM preview, and the rest of the implementat
 
 - [matthewbauer/nixos-kiosk](https://github.com/matthewbauer/nixos-kiosk) and
   [matthewbauer/nixiosk](https://github.com/matthewbauer/nixiosk) -- the NixOS + Cage kiosk
-  pattern this repo's `nix/tv-box.nix` is adapted from.
+  pattern this repo's `nix/castoff.nix` is adapted from.
 - [FCast](https://fcast.org/) / [futo-org/fcast](https://github.com/futo-org/fcast) -- the local
   control protocol Castoff Server implements a subset of.
 - City data (c) [GeoNames.org](https://www.geonames.org/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)

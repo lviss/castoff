@@ -3,7 +3,7 @@
 //!
 //! This is deliberately not a mock: it starts a real headless
 //! [Cage](https://github.com/cage-kiosk/cage) session (the same compositor
-//! the appliance runs, see `nix/tv-box.nix`) with the real `castoff-server`
+//! the appliance runs, see `nix/castoff.nix`) with the real `castoff-server`
 //! binary as its client, casts pages and media with real FCast frames over
 //! TCP, lets the *real* Chromium engine the server spawns render what it
 //! routes to the browser, and then asks the compositor for its composited
