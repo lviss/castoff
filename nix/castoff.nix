@@ -53,6 +53,24 @@
   # otherwise uses for that purpose.
   systemd.services.cage-tty1.serviceConfig.StateDirectory = "castoff";
 
+  # Upstream's `services.cage` module (`nixos/modules/services/wayland/cage.nix`)
+  # sets no `Restart=` at all for `cage-tty1.service`, so once it stops for
+  # any reason it just stays down -- confirmed to leave the appliance stuck
+  # at a bare `login:` prompt on tty1 after a `nixos-rebuild switch` (manual,
+  # or comin-driven): switching activates a new PAM/session environment for
+  # every active login, which tears down and recreates the `kiosk` user's
+  # session that `cage-tty1`'s own PAM session (`PAMName = "cage"`) is tied
+  # to -- a *normal*, deliberately-requested stop from systemd's own point of
+  # view, not a crash. (Before the `input-terminal` fix in
+  # `server/src/player.rs`, that stop also hung long enough to hit systemd's
+  # default `TimeoutStopSec` and get `SIGKILL`ed -- see that file's comment
+  # for why -- but even a clean, fast stop would still leave this unmanaged.)
+  # `Restart=always` (not `on-failure`, which by design excludes exactly this
+  # kind of clean, requested stop) matches how this unit is meant to behave:
+  # like a `getty@tty1`-style session that relaunches whenever it exits, for
+  # any reason, not a service that should ever stay down on its own.
+  systemd.services.cage-tty1.serviceConfig.Restart = "always";
+
   users.users.kiosk = {
     isNormalUser = true;
     description = "castoff kiosk session user";
