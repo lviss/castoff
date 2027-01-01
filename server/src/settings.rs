@@ -1,6 +1,7 @@
 //! Persistent idle-screen display settings the Android app can get/set
-//! remotely: clock format (24-hour vs AM/PM) and how long each idle-screen
-//! picture is shown before rotating to the next -- see
+//! remotely: clock format (24-hour vs AM/PM), how long each idle-screen
+//! picture is shown before rotating to the next, and whether a picture is
+//! zoomed to fill the display or fit inside it with bars -- see
 //! `Opcode::RequestIdleSettings`/`SetIdleSettings`/`IdleSettingsUpdate` and
 //! docs/DEVELOPMENT.md's "Idle-screen settings (private extension)".
 //!
@@ -40,6 +41,15 @@ pub struct IdleSettings {
     /// wallpaper image.
     #[serde(default = "default_picture_duration_secs")]
     pub picture_duration_secs: u32,
+    /// `true` zooms/crops each idle-screen wallpaper image to fill the
+    /// display with no black bars (mpv's `panscan=1`); `false` fits the
+    /// whole image inside the canvas, letterboxed/pillarboxed when its
+    /// aspect ratio doesn't match the display (mpv's `panscan=0`). Defaults
+    /// to `false`: the wallpaper's pre-setting behavior was always fit-with-
+    /// bars, so this default preserves that instead of silently changing
+    /// existing behavior.
+    #[serde(default)]
+    pub zoom_to_fill: bool,
 }
 
 fn default_twenty_four_hour() -> bool {
@@ -55,6 +65,7 @@ impl Default for IdleSettings {
         Self {
             twenty_four_hour: default_twenty_four_hour(),
             picture_duration_secs: default_picture_duration_secs(),
+            zoom_to_fill: false,
         }
     }
 }
@@ -118,7 +129,7 @@ impl IdleSettings {
 /// render and wallpaper-rotation code reads it live on every redraw (so a
 /// remote change takes effect on the next ~1s tick, no restart needed). A
 /// plain `Arc<Mutex<IdleSettings>>` rather than e.g. separate atomics per
-/// field: both fields always change together (one `SetIdleSettings`
+/// field: all fields always change together (one `SetIdleSettings`
 /// message), and reads happen at most once a second.
 #[derive(Clone)]
 pub(crate) struct SettingsStore {
@@ -163,6 +174,7 @@ mod tests {
         let settings = IdleSettings::default();
         assert!(settings.twenty_four_hour);
         assert_eq!(settings.picture_duration_secs, 60);
+        assert!(!settings.zoom_to_fill);
     }
 
     #[test]
@@ -186,6 +198,7 @@ mod tests {
         let settings = IdleSettings {
             twenty_four_hour: false,
             picture_duration_secs: 300,
+            zoom_to_fill: true,
         };
         settings.save(Some(&path));
 
@@ -212,6 +225,10 @@ mod tests {
             "a missing field must fall back to its own default, not a parse failure"
         );
         assert_eq!(reloaded.picture_duration_secs, 600);
+        assert!(
+            !reloaded.zoom_to_fill,
+            "a missing field must fall back to its own default, not a parse failure"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -231,12 +248,14 @@ mod tests {
         store.set(IdleSettings {
             twenty_four_hour: false,
             picture_duration_secs: 10,
+            zoom_to_fill: true,
         });
         assert_eq!(
             store.get(),
             IdleSettings {
                 twenty_four_hour: false,
                 picture_duration_secs: 10,
+                zoom_to_fill: true,
             }
         );
 
@@ -246,6 +265,7 @@ mod tests {
             IdleSettings {
                 twenty_four_hour: false,
                 picture_duration_secs: 10,
+                zoom_to_fill: true,
             },
             "a fresh store must see what the previous one persisted"
         );
