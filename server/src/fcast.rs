@@ -430,6 +430,11 @@ pub struct SetIdleSettingsMessage {
     /// value, the same way `SetVolumeMessage`/`SetSpeedMessage` accept any
     /// `f64` rather than enforcing a fixed set of levels.
     pub picture_duration_secs: u32,
+    /// `true` zooms/crops each idle-screen wallpaper image to fill the
+    /// display with no black bars; `false` fits the whole image inside the
+    /// canvas, letterboxed/pillarboxed when its aspect ratio doesn't match
+    /// the display.
+    pub zoom_to_fill: bool,
 }
 
 /// castoff private extension: `RequestIdleSettings`/`SetIdleSettings`'s
@@ -440,6 +445,7 @@ pub struct IdleSettingsUpdateMessage {
     pub generation_time: u64,
     pub twenty_four_hour_clock: bool,
     pub picture_duration_secs: u32,
+    pub zoom_to_fill: bool,
 }
 
 /// castoff private extension (see `Opcode::RemoteCommand`): a
@@ -572,19 +578,23 @@ mod tests {
         let set = SetIdleSettingsMessage {
             twenty_four_hour_clock: false,
             picture_duration_secs: 300,
+            zoom_to_fill: true,
         };
         let value: serde_json::Value = serde_json::to_value(set).unwrap();
         assert_eq!(value["twentyFourHourClock"], serde_json::json!(false));
         assert_eq!(value["pictureDurationSecs"], serde_json::json!(300));
+        assert_eq!(value["zoomToFill"], serde_json::json!(true));
 
         let update = IdleSettingsUpdateMessage {
             generation_time: 1234,
             twenty_four_hour_clock: true,
             picture_duration_secs: 60,
+            zoom_to_fill: false,
         };
         let value: serde_json::Value = serde_json::to_value(update).unwrap();
         assert_eq!(value["generationTime"], serde_json::json!(1234));
         assert_eq!(value["twentyFourHourClock"], serde_json::json!(true));
         assert_eq!(value["pictureDurationSecs"], serde_json::json!(60));
+        assert_eq!(value["zoomToFill"], serde_json::json!(false));
     }
 }

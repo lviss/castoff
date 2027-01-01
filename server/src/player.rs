@@ -1393,7 +1393,8 @@ impl Player {
     }
 
     /// Set the idle-screen settings (`Opcode::SetIdleSettings`): clock
-    /// format and idle-picture rotation interval. Persisted immediately
+    /// format, idle-picture rotation interval, and whether a wallpaper
+    /// image is zoomed to fill the display. Persisted immediately
     /// (`SettingsStore::set`) and picked up live by the idle screen's own
     /// render/rotation code on its next ~1s tick -- no restart needed.
     pub fn set_idle_settings(&self, settings: IdleSettings) {
@@ -1672,6 +1673,17 @@ fn play_media(
             error = ?e,
             ytdl_format,
             "failed to set ytdl-format before loadfile; mpv will use its current/default value"
+        );
+    }
+    // `panscan` is a persistent mpv property (see `idle_screen.rs`'s
+    // `maybe_rotate_wallpaper`), so a prior wallpaper rotation with
+    // `zoom_to_fill` on would otherwise leave it at 1 here, silently
+    // zooming/cropping real media too. This path never zooms real video.
+    if let Err(e) = h.mpv.set_property("panscan", 0.0) {
+        warn!(
+            error = ?e,
+            "failed to reset panscan before media loadfile; a prior wallpaper zoom setting may \
+             leak into this playback"
         );
     }
     if let Err(e) = h.mpv.command("loadfile", &[target, "replace"]) {
@@ -5557,6 +5569,145 @@ mod tests {
         );
     }
 
+    /// `zoom_to_fill` must drive mpv's own `panscan` property on a wallpaper
+    /// rotation -- see `idle_screen.rs`'s `maybe_rotate_wallpaper` -- rather
+    /// than some daemon-side scaling/cropping. Asserted against mpv's real
+    /// property read-back, the same way other idle-screen tests assert on
+    /// real mpv state rather than rendered pixels (see `AGENTS.md`).
+    #[test]
+    fn zoom_to_fill_setting_sets_mpvs_panscan_property_on_wallpaper_rotation() {
+        let player = headless_player();
+        player.set_idle_settings(IdleSettings {
+            twenty_four_hour: true,
+            picture_duration_secs: 60,
+            zoom_to_fill: true,
+        });
+        let images = player.image_store();
+        let stored = images.store(MINIMAL_PNG, "image/png").expect("store test image");
+        assert!(images.set_wallpaper(&stored.id, true), "id must be found");
+
+        wait_until(
+            &player.mpv,
+            |mpv| !mpv.get_property::<bool>("idle-active").unwrap_or(true),
+            "the idle-screen rotation to load the tagged wallpaper image",
+        );
+
+        let panscan: f64 = player.mpv.get_property("panscan").unwrap_or(0.0);
+        assert_eq!(
+            panscan, 1.0,
+            "zoom_to_fill = true must set mpv's panscan to 1 (zoomed, no black bars)"
+        );
+    }
+
+    /// The default `zoom_to_fill = false` must reset mpv's `panscan` back to
+    /// 0 on a wallpaper rotation, not just leave it unset -- a plausible
+    /// wrong implementation that sets `panscan=1` unconditionally (ignoring
+    /// this setting) would pass the test above while cropping every default
+    /// wallpaper. `panscan` is set to 1 beforehand to simulate a prior
+    /// rotation (or a stale `Play`) having left it there, so this rotation's
+    /// own reset -- not a coincidental default -- is what the read-back
+    /// proves.
+    #[test]
+    fn zoom_to_fill_false_resets_mpvs_panscan_property_on_wallpaper_rotation() {
+        let player = headless_player();
+        player
+            .mpv
+            .set_property("panscan", 1.0)
+            .expect("simulate a prior rotation having left panscan=1");
+        player.set_idle_settings(IdleSettings {
+            twenty_four_hour: true,
+            picture_duration_secs: 60,
+            zoom_to_fill: false,
+        });
+        let images = player.image_store();
+        let stored = images.store(MINIMAL_PNG, "image/png").expect("store test image");
+        assert!(images.set_wallpaper(&stored.id, true), "id must be found");
+
+        wait_until(
+            &player.mpv,
+            |mpv| !mpv.get_property::<bool>("idle-active").unwrap_or(true),
+            "the idle-screen rotation to load the tagged wallpaper image",
+        );
+
+        let panscan: f64 = player.mpv.get_property("panscan").unwrap_or(1.0);
+        assert_eq!(
+            panscan, 0.0,
+            "zoom_to_fill = false must reset mpv's panscan to 0 (fit-with-bars)"
+        );
+    }
+
+    /// A `SetIdleSettings` toggling `zoom_to_fill` must take effect on the
+    /// wallpaper image already on screen via the idle screen's own ~1s
+    /// redraw tick (see `idle_screen.rs`'s `apply_zoom_to_fill`), not only
+    /// at the next rotation -- the same way `twenty_four_hour` already takes
+    /// effect live. `picture_duration_secs` is set far longer than this
+    /// test's `wait_until` timeout, so a rotation cannot be what flips
+    /// `panscan` here; only the redraw tick can.
+    #[test]
+    fn toggling_zoom_to_fill_updates_panscan_on_the_current_wallpaper_without_a_rotation() {
+        let player = headless_player();
+        player.set_idle_settings(IdleSettings {
+            twenty_four_hour: true,
+            picture_duration_secs: 3600,
+            zoom_to_fill: false,
+        });
+        let images = player.image_store();
+        let stored = images.store(MINIMAL_PNG, "image/png").expect("store test image");
+        assert!(images.set_wallpaper(&stored.id, true), "id must be found");
+
+        wait_until(
+            &player.mpv,
+            |mpv| !mpv.get_property::<bool>("idle-active").unwrap_or(true),
+            "the idle-screen rotation to load the tagged wallpaper image",
+        );
+        assert_eq!(
+            player.mpv.get_property::<f64>("panscan").unwrap_or(1.0),
+            0.0,
+            "zoom_to_fill = false must start fit-with-bars"
+        );
+
+        player.set_idle_settings(IdleSettings {
+            twenty_four_hour: true,
+            picture_duration_secs: 3600,
+            zoom_to_fill: true,
+        });
+
+        wait_until(
+            &player.mpv,
+            |mpv| mpv.get_property::<f64>("panscan").unwrap_or(0.0) == 1.0,
+            "the idle screen's own ~1s redraw tick to re-apply zoom_to_fill's panscan without \
+             waiting for the next, 3600s-away rotation",
+        );
+    }
+
+    /// `panscan` is a persistent mpv property: a prior wallpaper rotation
+    /// with `zoom_to_fill` on (see the test above) leaves it at 1 on the
+    /// shared mpv instance. Real media playback (`Player::play`) must reset
+    /// it to 0 before its own `loadfile`, or a later cast would be silently
+    /// zoomed/cropped like a wallpaper image -- see `play_media`'s panscan
+    /// reset.
+    #[test]
+    fn real_media_play_resets_panscan_left_over_from_wallpaper_zoom() {
+        let player = headless_player();
+        player
+            .mpv
+            .set_property("panscan", 1.0)
+            .expect("simulate a prior wallpaper rotation having set panscan=1");
+
+        let msg = PlayMessage {
+            container: Some("video/mp4".to_string()),
+            url: Some(UNREACHABLE_URL.to_string()),
+            ..Default::default()
+        };
+        let _ = player.play(&msg);
+
+        let panscan: f64 = player.mpv.get_property("panscan").unwrap_or(1.0);
+        assert_eq!(
+            panscan, 0.0,
+            "real media playback must reset mpv's panscan, not inherit a wallpaper's zoom"
+        );
+    }
+
     /// A wallpaper photo that does carry a plausible EXIF `DateTimeOriginal`
     /// must have it surfaced for idle-screen display under the clock (see
     /// `idle_screen.rs`'s `clock_fg_ass`), read from the photo's own
@@ -5636,6 +5787,7 @@ mod tests {
         let settings = player.idle_settings();
         assert!(settings.twenty_four_hour);
         assert_eq!(settings.picture_duration_secs, 60);
+        assert!(!settings.zoom_to_fill);
     }
 
     /// `set_idle_settings` must both take effect immediately (read back via
@@ -5658,6 +5810,7 @@ mod tests {
         let new_settings = IdleSettings {
             twenty_four_hour: false,
             picture_duration_secs: 300,
+            zoom_to_fill: true,
         };
         player.set_idle_settings(new_settings);
         assert_eq!(player.idle_settings(), new_settings);
@@ -5685,6 +5838,7 @@ mod tests {
         player.set_idle_settings(IdleSettings {
             twenty_four_hour: true,
             picture_duration_secs: 1,
+            zoom_to_fill: false,
         });
         let images = player.image_store();
         let first = images.store(MINIMAL_PNG, "image/png").expect("store first image");
