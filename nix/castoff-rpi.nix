@@ -102,6 +102,73 @@
   # being made permanent here.
   hardware.raspberry-pi.config.all.dt-overlays.vc4-kms-v3d.params."cma-192".enable = true;
 
+  # This board exposes three ALSA-backed PipeWire sinks (two HDMI outputs --
+  # only one is physically connected on the deployed unit, and which one
+  # varies by cabling -- plus the analog headphone jack), and WirePlumber's
+  # usual single-default-sink selection picked the headphone jack (nothing
+  # plugged into it) over the connected HDMI output, silently: mpv itself
+  # reported no error, since the video path was unaffected. This box has no
+  # keyboard/monitor once deployed and is meant to be plug-and-play, so no
+  # single wrong default-sink pick should ever go on to silence it again.
+  #
+  # Fix: a `libpipewire-module-combine-stream` virtual sink that forwards to
+  # every ALSA sink simultaneously, so there is no single "correct" default
+  # to get wrong. Its `stream.rules` are deliberately left unset: with none
+  # given, the module's own built-in default (confirmed by reading
+  # `src/modules/module-combine-stream.c`'s `registry_event_global`) is
+  # exactly `{ matches = [ { media.class = "Audio/Sink" } ] actions = {
+  # create-stream = {} } }`, which the module evaluates against PipeWire's
+  # registry `global`/`global_remove` events -- not just once at startup --
+  # so a sink that appears or disappears later (an HDMI cable moved between
+  # the two ports, a display power-cycled) is picked up or dropped live,
+  # with no node names hardcoded here at all. The module also explicitly
+  # skips its own node id in that same handler, so the combined sink can't
+  # try to combine itself.
+  #
+  # Being a combine target is not the same as being the *default* sink,
+  # though: WirePlumber picks whichever available sink has the highest
+  # `priority.session` (`src/scripts/default-nodes/find-best-default-node.lua`),
+  # and its ALSA monitor assigns every real sink a priority at or below 1609
+  # (`src/scripts/monitors/alsa.lua`'s `1000` playback base plus at most
+  # `+500` pro-audio, `+100` USB and `+9` analog-profile bonuses). Setting
+  # this node's own `priority.session`/`priority.driver` to 2000 -- comfortably
+  # above that ceiling -- makes it win that comparison unconditionally, so it
+  # becomes the default with no `wpctl set-default` or other runtime step
+  # needed on a freshly flashed card. A virtual combine node has no
+  # `device.id`, so WirePlumber's "does this node have an available route"
+  # gate (`src/scripts/lib/linking-utils.lua`'s `haveAvailableRoutes`) passes
+  # it unconditionally too -- it is never excluded from being a default-sink
+  # candidate for being virtual.
+  #
+  # One caveat worth noting, not fixed here: WirePlumber persists a manually
+  # *configured* default (via `wpctl set-default`, e.g. the live headphone-
+  # to-HDMI fix this change replaces) to its state file, and a stored
+  # configured default outranks priority-based selection entirely
+  # (`src/scripts/default-nodes/README.rst`). A freshly flashed card has no
+  # such stored state, so this combine sink becomes the default purely on
+  # priority with nothing further needed; the already-deployed unit's
+  # existing stored preference may need clearing (or a one-time
+  # `wpctl set-default` onto this combine sink) when this change is actually
+  # deployed there -- deploying to that unit is explicitly out of scope here.
+  services.pipewire.extraConfig.pipewire."51-combine-sink" = {
+    "context.modules" = [
+      {
+        name = "libpipewire-module-combine-stream";
+        args = {
+          "combine.mode" = "sink";
+          "combine.latency-compensate" = false;
+          "node.name" = "castoff_combined_sink";
+          "node.description" = "castoff combined output (all sinks)";
+          "combine.props" = {
+            "audio.position" = [ "FL" "FR" ];
+            "priority.session" = 2000;
+            "priority.driver" = 2000;
+          };
+        };
+      }
+    ];
+  };
+
   # Unattended Wi-Fi join on first boot. This Pi has no keyboard, mouse or
   # monitor attached (see README's Wi-Fi setup instructions), so there is no
   # way to type credentials in after flashing -- they have to already be in

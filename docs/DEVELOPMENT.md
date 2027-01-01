@@ -858,7 +858,11 @@ RAM and no binary cache for castoff-daemon's Rust dependencies, so an on-device 
 switch` compiles them locally) and raises `vc4-kms-v3d`'s CMA reservation to 192MiB (the default
 512MiB reservation fails outright on this board's memory layout and falls back to a 32MiB pool too
 small for GPU DMA, producing a black screen) -- see that file's own comments on each setting for
-the root cause.
+the root cause. It also configures a PipeWire `libpipewire-module-combine-stream`
+virtual sink that forwards audio to every available ALSA sink (both HDMI outputs plus the analog
+jack) and outranks them all on `priority.session`/`priority.driver`, so the appliance's audio
+output no longer depends on which single sink WirePlumber happens to pick as default -- see that
+file's comment on `"51-combine-sink"` for the root cause and mechanism.
 
 The `castoff-daemon` -> `castoff-server` rename changed this package's attribute name, output
 name and binary name; an appliance already deployed from an older checkout of this flake keeps
