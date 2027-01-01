@@ -4,7 +4,7 @@
 //! # Why a second *client*, not a second display stack
 //!
 //! The appliance's compositor is Cage, "a Wayland kiosk [that] runs a single,
-//! maximized application" (`nix/tv-box.nix`). Today that one application is
+//! maximized application" (`nix/castoff.nix`). Today that one application is
 //! this server, rendering through embedded mpv. mpv cannot render HTML, so
 //! web pages need a real engine (Chromium); the question is where it runs.
 //!

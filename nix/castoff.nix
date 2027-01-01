@@ -19,8 +19,8 @@
 # everything that doesn't care what's underneath it (Cage/kiosk setup, the
 # Castoff Server, audio, firewall, avahi, power trimming). Each
 # concrete target layers its own hardware/filesystem/bootloader glue on top
-# of this: `nix/tv-box-x86_64.nix` for the generic x86_64-linux placeholders
-# (VM + installable-to-any-"nixos"-labeled-disk), `nix/tv-box-rpi4.nix` for
+# of this: `nix/castoff-x86_64.nix` for the generic x86_64-linux placeholders
+# (VM + installable-to-any-"nixos"-labeled-disk), `nix/castoff-rpi.nix` for
 # the Raspberry Pi 4 hardware modules from `nixos-raspberrypi`. See
 # `flake.nix` for how each target's module list is assembled.
 {
@@ -52,6 +52,24 @@
   # works but isn't the dedicated, systemd-managed state path this appliance
   # otherwise uses for that purpose.
   systemd.services.cage-tty1.serviceConfig.StateDirectory = "castoff";
+
+  # Upstream's `services.cage` module (`nixos/modules/services/wayland/cage.nix`)
+  # sets no `Restart=` at all for `cage-tty1.service`, so once it stops for
+  # any reason it just stays down -- confirmed to leave the appliance stuck
+  # at a bare `login:` prompt on tty1 after a `nixos-rebuild switch` (manual,
+  # or comin-driven): switching activates a new PAM/session environment for
+  # every active login, which tears down and recreates the `kiosk` user's
+  # session that `cage-tty1`'s own PAM session (`PAMName = "cage"`) is tied
+  # to -- a *normal*, deliberately-requested stop from systemd's own point of
+  # view, not a crash. (Before the `input-terminal` fix in
+  # `server/src/player.rs`, that stop also hung long enough to hit systemd's
+  # default `TimeoutStopSec` and get `SIGKILL`ed -- see that file's comment
+  # for why -- but even a clean, fast stop would still leave this unmanaged.)
+  # `Restart=always` (not `on-failure`, which by design excludes exactly this
+  # kind of clean, requested stop) matches how this unit is meant to behave:
+  # like a `getty@tty1`-style session that relaunches whenever it exits, for
+  # any reason, not a service that should ever stay down on its own.
+  systemd.services.cage-tty1.serviceConfig.Restart = "always";
 
   users.users.kiosk = {
     isNormalUser = true;
@@ -114,13 +132,27 @@
 
   networking.networkmanager.enable = lib.mkDefault true;
 
+  # GitOps auto-deploy: comin polls this public repo's `main` branch and
+  # rebuild-switches to it automatically, so a deployed appliance stays
+  # current without a manual `nixos-rebuild switch`. The repo is public, so
+  # no `auth.access_token_path`/deploy key is needed to read it. Disabled in
+  # the VM below -- see that block.
+  services.comin = {
+    enable = true;
+    remotes = [{
+      name = "origin";
+      url = "https://github.com/lviss/castoff.git";
+      branches.main.name = "main";
+    }];
+  };
+
   time.timeZone = lib.mkDefault "UTC";
   system.stateVersion = lib.mkDefault "24.11";
 
   # Everything below is the *VM-only* half of this module. NixOS's own
   # `virtualisation.vmVariant` (nixos/modules/virtualisation/build-vm.nix) is
   # the supported hook for "configuration that only applies to the VM built by
-  # `nixos-rebuild build-vm`": the flake's `tv-box-vm` package is
+  # `nixos-rebuild build-vm`": the flake's `castoff-vm` package is
   # `config.system.build.vm`, which is `virtualisation.vmVariant`, so both
   # documented ways of booting the VM build this same configuration -- and
   # the appliance itself never even evaluates it. Nothing here changes what
@@ -129,6 +161,12 @@
   # See docs/DEVELOPMENT.md's "NixOS VM, no TV hardware required" for what the VM looks
   # like from outside, and AGENTS.md for the measurements behind each knob.
   virtualisation.vmVariant = {
+    # The VM preview is an ephemeral, throwaway dev/preview build, not a
+    # deployed appliance -- auto-pulling and rebuild-switching inside it
+    # doesn't make sense, and would make the preview depend on network
+    # access it otherwise doesn't need.
+    services.comin.enable = lib.mkForce false;
+
     virtualisation = {
       graphics = true;
       memorySize = 4096;
@@ -287,7 +325,7 @@
     # `wayland` context keeps it off X11 entirely (so Xwayland never starts)
     # and on the Wayland/EGL path it already uses on the x86_64 appliance,
     # where auto-detection reaches it first (the Pi 4 target pins the same
-    # knob for an unrelated reason -- see `nix/tv-box-rpi4.nix`).
+    # knob for an unrelated reason -- see `nix/castoff-rpi.nix`).
     services.cage.environment.CASTOFF_MPV_GPU_CONTEXT = "wayland";
 
     # The same X11 wakeup, one layer down: `hwdec=auto-safe` (the x86_64

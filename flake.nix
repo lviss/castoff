@@ -3,7 +3,7 @@
 
   nixConfig = {
     # nixos-raspberrypi's binary cache. Without it, `nix build
-    # .#tv-box-rpi4-image` recompiles the Raspberry Pi vendor kernel from
+    # .#castoff-rpi-image` recompiles the Raspberry Pi vendor kernel from
     # source, which is slow; the flake's own README recommends this exact
     # cache. It applies only to derivations nixos-raspberrypi actually
     # provides, so it has no effect on the x86_64-linux outputs.
@@ -21,14 +21,20 @@
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
     # Raspberry Pi 4 hardware enablement (kernel, firmware, vc4-kms-v3d
     # display, Bluetooth, the sd-image/installer image builder) for
-    # `nixosConfigurations.tv-box-rpi4` -- see nix/tv-box-rpi4.nix. Not
+    # `nixosConfigurations.castoff-rpi` -- see nix/castoff-rpi.nix. Not
     # `nixpkgs.follows`-ed: its hardware modules are validated against its
     # own pinned nixpkgs, and that pin only affects the aarch64-linux
     # outputs it feeds, not this flake's x86_64-linux ones.
     nixos-raspberrypi.url = "github:nvmd/nixos-raspberrypi";
+    # GitOps auto-deploy: pulls this repo's `main` branch and
+    # rebuild-switches to it automatically, so a deployed appliance picks up
+    # new releases without a manual `nixos-rebuild switch`. See
+    # `services.comin` in nix/castoff.nix.
+    comin.url = "github:nlewo/comin";
+    comin.inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { self, nixpkgs, nixpkgs-unstable, nixos-raspberrypi }:
+  outputs = { self, nixpkgs, nixpkgs-unstable, nixos-raspberrypi, comin }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forEachSystem = nixpkgs.lib.genAttrs systems;
@@ -125,22 +131,31 @@
       castoffServer = forEachSystem castoffServerFor;
 
       # The x86_64-linux appliance configuration. `nixos-rebuild build-vm
-      # --flake .#tv-box` and `nix build .#tv-box-vm` both build *this*
+      # --flake .#castoff` and `nix build .#castoff-vm` both build *this*
       # configuration's `system.build.vm`, i.e. `virtualisation.vmVariant`
-      # (see nix/tv-box.nix) extended with nixpkgs' qemu-vm module.
-      # `tv-box-vm` used to be a second nixosConfiguration with qemu-vm.nix
+      # (see nix/castoff.nix) extended with nixpkgs' qemu-vm module.
+      # `castoff-vm` used to be a second nixosConfiguration with qemu-vm.nix
       # wired in by hand, which meant the VM-only settings a `build-vm` run
       # needs could not live in the shared module and the two documented
       # commands were not actually equivalent.
-      tv-box-system = nixpkgs.lib.nixosSystem {
+      castoff-system = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
         specialArgs = { castoffServer = castoffServer.x86_64-linux; };
-        modules = [ ./nix/tv-box.nix ./nix/tv-box-x86_64.nix ];
+        modules = [
+          comin.nixosModules.default
+          # comin's `services.comin.package` (its default, used
+          # unconditionally once enabled) resolves through `pkgs.comin`,
+          # which only exists via comin's own overlay -- it is not packaged
+          # in nixpkgs itself.
+          { nixpkgs.overlays = [ comin.overlays.default ]; }
+          ./nix/castoff.nix
+          ./nix/castoff-x86_64.nix
+        ];
       };
 
-      # The Raspberry Pi 4 appliance configuration: nix/tv-box.nix's
+      # The Raspberry Pi 4 appliance configuration: nix/castoff.nix's
       # target-independent kiosk config layered onto nixos-raspberrypi's Pi 4
-      # hardware modules via nix/tv-box-rpi4.nix. `nixosSystemFull` (rather
+      # hardware modules via nix/castoff-rpi.nix. `nixosSystemFull` (rather
       # than the plainer `nixosSystem`) is the same "full" RPi-optimised
       # package set nixos-raspberrypi's own `nixosInstaller` uses -- this
       # flake used `nixosInstaller` originally, but that also pulls in
@@ -148,29 +163,34 @@
       # nixpkgs' `profiles/installation-device.nix`: the profile for
       # installation *media*, not a deployed appliance. Confirmed by reading
       # it directly, that profile force-enables `documentation.*` (overriding
-      # `nix/tv-box.nix`'s deliberate closure-trimming), creates a
+      # `nix/castoff.nix`'s deliberate closure-trimming), creates a
       # passwordless "nixos" user *and* a passwordless root account, sets
       # `services.getty.autologinUser = "nixos"`, and sets
       # `services.openssh.settings.PermitRootLogin = mkDefault "yes"` -- none
-      # of that belongs on a deployed, SSH-reachable box. `nix/tv-box-rpi4.nix`
+      # of that belongs on a deployed, SSH-reachable box. `nix/castoff-rpi.nix`
       # instead imports nixos-raspberrypi's `sd-image` module directly (the
       # actual flashability/auto-expanding-partition-table piece) without
       # `raspberrypi-installer.nix`, so the appliance gets a flashable image
-      # with none of the installer-media side effects. See nix/tv-box-rpi4.nix
+      # with none of the installer-media side effects. See nix/castoff-rpi.nix
       # and docs/DEVELOPMENT.md's "Raspberry Pi 4 image internals" section.
-      tv-box-rpi4-system = nixos-raspberrypi.lib.nixosSystemFull {
+      castoff-rpi-system = nixos-raspberrypi.lib.nixosSystemFull {
         specialArgs = { castoffServer = castoffServer.aarch64-linux; };
-        modules = [ ./nix/tv-box.nix ./nix/tv-box-rpi4.nix ];
+        modules = [
+          comin.nixosModules.default
+          { nixpkgs.overlays = [ comin.overlays.default ]; }
+          ./nix/castoff.nix
+          ./nix/castoff-rpi.nix
+        ];
       };
     in
     {
       packages = forEachSystem (system:
         { castoff-server = castoffServer.${system}; default = castoffServer.${system}; }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
-          tv-box-vm = tv-box-system.config.system.build.vm;
+          castoff-vm = castoff-system.config.system.build.vm;
         }
         // nixpkgs.lib.optionalAttrs (system == "aarch64-linux") {
-          tv-box-rpi4-image = tv-box-rpi4-system.config.system.build.sdImage;
+          castoff-rpi-image = castoff-rpi-system.config.system.build.sdImage;
         });
 
       checks = forEachSystem (system: {
@@ -185,8 +205,8 @@
       });
 
       nixosConfigurations = {
-        tv-box = tv-box-system;
-        tv-box-rpi4 = tv-box-rpi4-system;
+        castoff = castoff-system;
+        castoff-rpi = castoff-rpi-system;
       };
 
       devShells.x86_64-linux.default =

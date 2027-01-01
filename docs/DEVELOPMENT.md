@@ -7,16 +7,16 @@ both.
 
 ## What's here
 
-- **`flake.nix` / `nix/tv-box.nix`** -- a NixOS configuration (`nixosConfigurations.tv-box`, for
+- **`flake.nix` / `nix/castoff.nix`** -- a NixOS configuration (`nixosConfigurations.castoff`, for
   generic `x86_64-linux`) that boots directly into [Cage](https://github.com/cage-kiosk/cage) --
   a wlroots-based Wayland compositor that shows exactly one fullscreen client and nothing else, no
   desktop environment or display manager -- running Castoff Server as that one client. Cage
   stacks a second, newer client on top when there is one, which is how a cast web page takes the
   screen; see [How webpage (dashboard) display works](#how-webpage-dashboard-display-works).
-  `nix/tv-box.nix` holds this target-independent kiosk config; `nix/tv-box-x86_64.nix` layers
-  generic x86_64-linux placeholders on top of it for `nixosConfigurations.tv-box`, and
-  `nix/tv-box-rpi4.nix` layers real Raspberry Pi 4 hardware modules on top of it for
-  `nixosConfigurations.tv-box-rpi4`.
+  `nix/castoff.nix` holds this target-independent kiosk config; `nix/castoff-x86_64.nix` layers
+  generic x86_64-linux placeholders on top of it for `nixosConfigurations.castoff`, and
+  `nix/castoff-rpi.nix` layers real Raspberry Pi 4 hardware modules on top of it for
+  `nixosConfigurations.castoff-rpi`.
 - **`server/`** -- a Rust server (`castoff-server`) that embeds mpv via
   [libmpv2](https://crates.io/crates/libmpv2), spawns Chromium for web pages, and exposes a local
   control API modeled on the [FCast](https://fcast.org/) protocol.
@@ -656,12 +656,12 @@ per command (the `QueueState`-after-`PlaybackUpdate` case above) without bash's 
 
 ```sh
 nix flake check   # builds and tests the server package (via `checks`), and evaluates
-                   # the tv-box NixOS configuration (which includes the `tv-box-vm`
+                   # the castoff NixOS configuration (which includes the `castoff-vm`
                    # package) and the dev shell
 ```
 
 This builds and evaluates the `x86_64-linux` outputs. `nix flake check --all-systems` also
-evaluates the `aarch64-linux` outputs (`tv-box-rpi4`, `tv-box-rpi4-image`) but does not build them
+evaluates the `aarch64-linux` outputs (`castoff-rpi`, `castoff-rpi-image`) but does not build them
 on a machine that can't execute `aarch64-linux` derivations -- see
 [Raspberry Pi 4 image internals](#raspberry-pi-4-image-internals) below.
 
@@ -703,16 +703,16 @@ session) in a throwaway VM:
 
 ```sh
 # Either:
-nixos-rebuild build-vm --flake .#tv-box
+nixos-rebuild build-vm --flake .#castoff
 ./result/bin/run-*-vm
 
 # Or, without nixos-rebuild (e.g. in a sandbox/CI with no nixos-rebuild):
-nix build .#tv-box-vm
+nix build .#castoff-vm
 ./result/bin/run-*-vm
 ```
 
-Both build the *same* thing: `.#tv-box-vm` is the `tv-box` configuration's `system.build.vm`,
-which is NixOS's `virtualisation.vmVariant` (see `nix/tv-box.nix`) with nixpkgs' qemu-vm module
+Both build the *same* thing: `.#castoff-vm` is the `castoff` configuration's `system.build.vm`,
+which is NixOS's `virtualisation.vmVariant` (see `nix/castoff.nix`) with nixpkgs' qemu-vm module
 folded in -- so a VM-only fix cannot accidentally land on one of the two commands and not the
 other. None of the VM-only settings apply to the appliance on real hardware.
 
@@ -731,7 +731,7 @@ Cast something to it to check playback. The VM forwards FCast's port to the host
 server inside the VM is reachable at **`127.0.0.1:46899`** (SLiRP's host side binds
 `0.0.0.0:46899`, i.e. every host interface, so another machine on the same LAN can also reach
 it at the host's LAN address and port -- useful for trying the Android app; to keep it to the
-host alone, set `host.address = "127.0.0.1"` on the `forwardPorts` entry in `nix/tv-box.nix`).
+host alone, set `host.address = "127.0.0.1"` on the `forwardPorts` entry in `nix/castoff.nix`).
 From the host:
 
 ```sh
@@ -777,10 +777,10 @@ Things that legitimately stop the VM from coming up, and what they look like:
 
 - **The host already uses port 46899.** QEMU then refuses to start at all, before any boot:
   `Could not set up host forwarding rule 'tcp::46899-:46899'`. Stop whatever holds the port (or
-  change `host.port` in `nix/tv-box.nix`). The server running on the host itself is the usual
+  change `host.port` in `nix/castoff.nix`). The server running on the host itself is the usual
   cause.
 - **No GPU, on purpose.** The VM has no hardware GPU, so everything -- the clock, video, web
-  pages -- is drawn by Mesa's llvmpipe software renderer (`nix/tv-box.nix` gives the VM a virtio
+  pages -- is drawn by Mesa's llvmpipe software renderer (`nix/castoff.nix` gives the VM a virtio
   GPU so that renderer has something to draw through, and lets Cage and mpv use it).
   Hardware-accelerated video decode is genuinely unavailable here; playback is software-decoded
   and so is choppier and more CPU-hungry than on the real box. That is the one capability the VM
@@ -795,7 +795,7 @@ applies to a load that fails in the VM. A `journalctl -b -u cage-tty1 | grep -i 
 shows `xwayland/xwm.c` means the VM's X11-avoiding settings above have been lost -- that assertion
 is what a GPU-less Xwayland does to the kiosk session.
 
-Three environment variables in `nix/tv-box.nix`'s `virtualisation.vmVariant` are worth knowing
+Three environment variables in `nix/castoff.nix`'s `virtualisation.vmVariant` are worth knowing
 about when debugging the VM's rendering, because all three are VM-only settings for a GPU-less
 machine:
 
@@ -815,7 +815,7 @@ machine:
 
 **Give it enough CPU.** `virtualisation.cores` defaults to 1 in nixpkgs' qemu-vm module, and 1
 core is nowhere near enough for this VM's all-software stack (Cage, mpv and Chromium all draw
-through Mesa's llvmpipe, and llvmpipe itself wants several cores). `nix/tv-box.nix` raises it to 4
+through Mesa's llvmpipe, and llvmpipe itself wants several cores). `nix/castoff.nix` raises it to 4
 (and memory to 4096 MiB) for exactly that reason -- measured on a 16-core host, that took boot
 (fresh disk) to the point where the server answers FCast, plus casting a Chromium page and having
 it render, from **over five minutes total down to about 33 seconds**. Lower it if the host can't
@@ -825,7 +825,7 @@ spare 4 cores; raise it if the host has room and casting still feels heavy.
 guest for free -- no config needed beyond the `-vga virtio` from above -- but Cage's compositor
 doesn't act on it by itself: wlroots only re-reads a connector's modes when it connects or
 disconnects, never for a same-connector resize, and Cage only ever picks a mode once, when its
-output first appears. `nix/tv-box.nix` closes that gap with a udev rule (`ACTION=="change"` on the
+output first appears. `nix/castoff.nix` closes that gap with a udev rule (`ACTION=="change"` on the
 DRM device) that re-reads the guest kernel's live mode -- the first line of
 `/sys/class/drm/card*-Virtual-1/modes`, which does track the resize -- and pushes it to Cage
 through `wlr-randr --custom-mode` (Cage accepts external mode changes via
@@ -839,19 +839,19 @@ react to in the first place.
 
 ## Raspberry Pi 4 image internals
 
-`nixosConfigurations.tv-box-rpi4` (`nix/tv-box.nix` plus `nix/tv-box-rpi4.nix`) is the same
-appliance config as `tv-box`, but layered onto real Raspberry Pi 4 hardware modules from
+`nixosConfigurations.castoff-rpi` (`nix/castoff.nix` plus `nix/castoff-rpi.nix`) is the same
+appliance config as `castoff`, but layered onto real Raspberry Pi 4 hardware modules from
 [nixos-raspberrypi](https://github.com/nvmd/nixos-raspberrypi) (kernel, firmware, `vc4-kms-v3d`
-display, Bluetooth) instead of `tv-box`'s generic x86_64 placeholders.
-`packages.aarch64-linux.tv-box-rpi4-image` builds it with `nixos-raspberrypi.lib.nixosSystemFull`
-plus that flake's `sd-image` module (imported directly by `nix/tv-box-rpi4.nix`, rather than
+display, Bluetooth) instead of `castoff`'s generic x86_64 placeholders.
+`packages.aarch64-linux.castoff-rpi-image` builds it with `nixos-raspberrypi.lib.nixosSystemFull`
+plus that flake's `sd-image` module (imported directly by `nix/castoff-rpi.nix`, rather than
 through nixos-raspberrypi's own `nixosInstaller` helper, which also pulls in an installation-*media*
 profile with side effects -- forced documentation, a passwordless "nixos"/root account, console
 autologin -- that don't belong on a deployed, SSH-reachable appliance; see `flake.nix`'s comment on
-`tv-box-rpi4-system`). `sd-image` alone is what makes the result a single image that's both
+`castoff-rpi-system`). `sd-image` alone is what makes the result a single image that's both
 flashable installation media *and* a ready-to-use booted system -- the partition table auto-expands
 to fill the SD card on first boot, so there's no separate `nixos-anywhere`/`disko` install step.
-`nix/tv-box-rpi4.nix` also pins mpv to `CASTOFF_MPV_GPU_CONTEXT=wayland` permanently, working
+`nix/castoff-rpi.nix` also pins mpv to `CASTOFF_MPV_GPU_CONTEXT=wayland` permanently, working
 around a Vulkan swapchain allocation failure on this board's GPU driver -- see that file's comment
 on the setting for the root cause. It also declares a persistent 4GB swap file (this board has 2GB
 RAM and no binary cache for castoff-daemon's Rust dependencies, so an on-device `nixos-rebuild
@@ -902,7 +902,7 @@ preferred instead, that's a follow-up someone can pick up separately.
 
 ### Boot-time diagnostic dump
 
-Every boot, `castoff-debug-dump.service` (`nix/tv-box-rpi4.nix`, Pi 4 only) overwrites
+Every boot, `castoff-debug-dump.service` (`nix/castoff-rpi.nix`, Pi 4 only) overwrites
 `/var/log/castoff-debug.log` with a snapshot for real-hardware debugging: `nmcli`
 general/device/connection status, `systemctl status`/`journalctl` for
 `NetworkManager-ensure-profiles.service` and `cage-tty1.service`, `ip addr`, `rfkill list` (if
@@ -910,13 +910,13 @@ available), and `dmesg` lines matching `wifi`/`brcm`/`firmware`. It also dumps
 `/etc/castoff/wifi-credentials.env` itself with the PSK value redacted to its length, so the SSID
 and file format can be checked without exposing the password. Read it over SSH:
 ```sh
-ssh kiosk@castoff-rpi4.local cat /var/log/castoff-debug.log
+ssh kiosk@castoff-rpi.local cat /var/log/castoff-debug.log
 ```
 
 **What was and wasn't verified here.** This sandbox has neither an `aarch64-linux` builder nor
 `aarch64-linux` QEMU user-mode emulation configured (no `boot.binfmt.emulatedSystems`, no
 `binfmt_misc` entries) -- `nix flake check --all-systems` and `nix eval` on every new output
-resolve cleanly, and `nix build --dry-run .#packages.aarch64-linux.tv-box-rpi4-image` resolves the
+resolve cleanly, and `nix build --dry-run .#packages.aarch64-linux.castoff-rpi-image` resolves the
 entire ~430-derivation closure with no errors, but an actual build was never executed: a direct,
 non-dry-run `nix build` attempt fails with a genuine `error: Cannot build ... Reason: platform
 mismatch, Required system: 'aarch64-linux', Current system: 'x86_64-linux'`, confirming this is an
@@ -983,7 +983,7 @@ this scaffold yet, but they should carry forward into every later task on this c
 
 - [matthewbauer/nixos-kiosk](https://github.com/matthewbauer/nixos-kiosk) and
   [matthewbauer/nixiosk](https://github.com/matthewbauer/nixiosk) -- the NixOS + Cage kiosk
-  pattern this repo's `nix/tv-box.nix` is adapted from (dedicated kiosk user, avahi
+  pattern this repo's `nix/castoff.nix` is adapted from (dedicated kiosk user, avahi
   advertisement, trimmed-down desktop services), updated to use nixpkgs' upstream
   `services.cage` module.
 - [FCast](https://fcast.org/) / [futo-org/fcast](https://github.com/futo-org/fcast) -- the local

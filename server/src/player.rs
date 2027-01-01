@@ -388,7 +388,7 @@ impl Player {
         // an X display, so *playing* anything wakes the same doomed
         // Xwayland even with the context pinned above. The VM has no
         // hardware decoder to find anyway, so it overrides this default to
-        // `no` (`nix/tv-box.nix`'s vmVariant).
+        // `no` (`nix/castoff.nix`'s vmVariant).
         //
         // The shipped default is plain `auto-safe`, *not* `auto-safe,v4l2m2m-copy`.
         // Appending `v4l2m2m-copy` (the V4L2 memory-to-memory hardware-decode
@@ -467,6 +467,32 @@ impl Player {
             // info-level chatter on every load.
             init.set_property("terminal", "yes")?;
             init.set_property("msg-level", "all=warn")?;
+            // `terminal=yes` alone also claims mpv's *input*-terminal
+            // subsystem (`--input-terminal`, C-side `consolecontrols`,
+            // defaults to `true`: confirmed in the pinned mpv's
+            // `options/options.c`), which installs mpv's own SIGINT/SIGQUIT/
+            // SIGTERM handlers (`terminal_setup_getch` in
+            // `osdep/terminal-unix.c`) that intercept the signal into an
+            // async `quit 4` *command* on a background thread, instead of
+            // the OS's normal "terminate the process" default action. This
+            // server is a child of cage (`nix/castoff.nix`'s `cage-tty1`
+            // unit), which inherits mpv's would-be controlling terminal
+            // (`/dev/tty1`) and so is just as able to claim it as any real
+            // terminal mpv is run from. Production never drives mpv through
+            // its own `quit` command on shutdown -- only the test-only
+            // `Player::Drop` (see this file's `headless_mpv` doc comment)
+            // has ever exercised that path, with the real core-teardown/
+            // thread-join hazards documented there -- so letting mpv's own
+            // handler substitute for the OS's immediate kill on a real
+            // `SIGTERM` risked the server (and so `cage`, which blocks on
+            // reaping it) hanging past systemd's `TimeoutStopSec` on every
+            // appliance restart/deploy, confirmed as the root cause of
+            // `cage-tty1.service` needing a `SIGKILL` and never coming back
+            // up after a `comin`-triggered `nixos-rebuild switch`. Disabling
+            // just this half keeps `terminal=yes`'s actually-wanted effect
+            // (mpv's warn/error lines still reach stderr) while restoring
+            // the OS's normal, fast SIGTERM handling.
+            init.set_property("input-terminal", "no")?;
             Ok(())
         })
         .map_err(|e| anyhow::anyhow!("failed to initialize mpv: {e:?}"))?;

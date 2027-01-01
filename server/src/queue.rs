@@ -311,7 +311,7 @@ impl Queue {
 /// 1. `CASTOFF_STATE_DIR` -- explicit override, matching this server's other
 ///    `CASTOFF_*` env knobs.
 /// 2. `STATE_DIRECTORY` -- set automatically by systemd when the unit
-///    declares `StateDirectory=` (see `nix/tv-box.nix`'s `cage-tty1`
+///    declares `StateDirectory=` (see `nix/castoff.nix`'s `cage-tty1`
 ///    service); may list several colon-separated directories, of which the
 ///    first is used.
 /// 3. `XDG_STATE_HOME` (the XDG Base Directory spec's state-file location).
